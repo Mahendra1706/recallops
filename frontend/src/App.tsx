@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   api,
   formatDate,
+  formatShortDate,
   playBase64Wav,
+  todayLocalDate,
+  toDateInputValue,
   type Commitment,
   type CommitmentDetail,
   type ConversationExtractionResponse,
@@ -12,11 +15,59 @@ import {
   type SampleConversation,
 } from "./api";
 import { StatusBadge } from "./components/StatusBadge";
+import {
+  IconAlert,
+  IconArrowLeft,
+  IconBrand,
+  IconCalendar,
+  IconCheckSquare,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconHome,
+  IconList,
+  IconMessage,
+  IconMic,
+  IconPlusCircle,
+  IconSearch,
+  IconShieldCheck,
+  IconSparkle,
+  IconTrash,
+  IconVolume,
+} from "./components/Icons";
 
 type View = "overview" | "capture" | "review" | "commitments" | "detail";
 
 interface EditableCandidate extends ExtractedCommitment {
   localId: string;
+}
+
+const SAMPLE_LABELS: Record<string, { label: string; hint: string }> = {
+  "primary-two-promises": { label: "Delivery + Receipt", hint: "2 promises" },
+  "hinglish-supplier": { label: "Hinglish Voice Note", hint: "Sharma Traders" },
+  "no-promise-fyi": { label: "Casual Chat (FYI)", hint: "0 promises" },
+  "ambiguous-owner-deadline": { label: "Unclear Owner/Date", hint: "Checks uncertainty" },
+};
+
+const STATUS_FILTERS: Array<{ id: string; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "overdue", label: "Overdue" },
+  { id: "promised", label: "Pending" },
+  { id: "reported_completed", label: "Waiting Proof" },
+  { id: "verified_completed", label: "Verified" },
+  { id: "disputed", label: "Disputed" },
+];
+
+function ownerInitials(name: string | null): string {
+  if (!name || !name.trim()) return "?";
+  const words = name.replace(/\(demo\)/i, "").trim().split(/\s+/);
+  return (words[0]?.[0] ?? "") + (words[1]?.[0] ?? "");
+}
+
+function dateDisplay(deadline: string | null, deadlineText: string | null): { text: string; unconfirmed: boolean } {
+  if (deadline) return { text: formatShortDate(deadline), unconfirmed: false };
+  if (deadlineText) return { text: deadlineText, unconfirmed: true };
+  return { text: "No date", unconfirmed: true };
 }
 
 export default function App() {
@@ -27,34 +78,39 @@ export default function App() {
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [selectedDetail, setSelectedDetail] = useState<CommitmentDetail | null>(null);
 
-  // Capture state
+  // Capture state — default reference date is TODAY (local) so user gets real dates out of the box
   const [captureMode, setCaptureMode] = useState<"text" | "audio">("text");
   const [transcript, setTranscript] = useState("");
-  const [referenceDate, setReferenceDate] = useState("");
+  const [referenceDate, setReferenceDate] = useState<string>(() => todayLocalDate());
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [sttMode, setSttMode] = useState("codemix");
   const [sttLang, setSttLang] = useState("auto");
 
-  // Review state
+  // Review state — clean progressive disclosure (source/questions/extra fields collapsed by default)
   const [extractionResp, setExtractionResp] = useState<ConversationExtractionResponse | null>(null);
   const [candidates, setCandidates] = useState<EditableCandidate[]>([]);
+  const [showSource, setShowSource] = useState(false);
+  const [showQuestions, setShowQuestions] = useState(false);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
   // Filter state
   const [searchQ, setSearchQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
 
-  // Detail action state
+  // Detail state
+  const [actionTab, setActionTab] = useState<"update" | "verify">("verify");
   const [eventType, setEventType] = useState<"note" | "evidence_recorded" | "reported_completed">("reported_completed");
   const [eventNotes, setEventNotes] = useState("");
   const [eventEvidence, setEventEvidence] = useState("");
   const [verifyOutcome, setVerifyOutcome] = useState<"verified_completed" | "partially_fulfilled" | "disputed" | "missed">("verified_completed");
   const [verifyEvidence, setVerifyEvidence] = useState("");
   const [verifyNotes, setVerifyNotes] = useState("");
-  const [editDeadlineIso, setEditDeadlineIso] = useState("");
+  const [editDeadlineDate, setEditDeadlineDate] = useState("");
   const [editOwner, setEditOwner] = useState("");
+  const [showDetailSource, setShowDetailSource] = useState(false);
 
-  // Shared UI feedback
+  // Feedback
   const [busy, setBusy] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +120,9 @@ export default function App() {
   const flash = (msg: string) => {
     setNotice(msg);
     setError(null);
+    window.setTimeout(() => {
+      setNotice((curr) => (curr === msg ? null : curr));
+    }, 5000);
   };
 
   const loadOverview = useCallback(async () => {
@@ -73,7 +132,7 @@ export default function App() {
       setDashboard(d);
       setSamples(s.samples);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard.");
+      setError(err instanceof Error ? err.message : "Could not connect to the backend.");
     }
   }, []);
 
@@ -86,7 +145,7 @@ export default function App() {
       });
       setCommitments(rows);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load commitments.");
+      setError(err instanceof Error ? err.message : "Could not load your promises.");
     }
   }, [searchQ, statusFilter, sourceFilter]);
 
@@ -106,15 +165,17 @@ export default function App() {
     try {
       const detail = await api.getCommitment(id);
       setSelectedDetail(detail);
-      setEditDeadlineIso(detail.deadline ? detail.deadline.slice(0, 16) : "");
+      setEditDeadlineDate(toDateInputValue(detail.deadline));
       setEditOwner(detail.responsible_party ?? "");
       setVerifyEvidence("");
       setVerifyNotes("");
       setEventNotes("");
       setEventEvidence("");
+      setShowDetailSource(false);
+      setActionTab(detail.status === "reported_completed" ? "verify" : "update");
       setView("detail");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load commitment.");
+      setError(err instanceof Error ? err.message : "Could not open this promise.");
     } finally {
       setBusy(false);
     }
@@ -126,14 +187,15 @@ export default function App() {
     setError(null);
     setNotice(null);
     try {
-      const refIso = referenceDate ? new Date(referenceDate).toISOString() : undefined;
+      // Send clean YYYY-MM-DD when set (defaults to today)
+      const refValue = referenceDate.trim() || undefined;
       let resp: ConversationExtractionResponse;
       if (captureMode === "audio") {
-        if (!audioFile) throw new Error("Please choose an audio file (<=30s WAV/MP3/M4A/OGG).");
-        resp = await api.extractAudio(audioFile, sttMode, sttLang, refIso);
+        if (!audioFile) throw new Error("Please select an audio recording first (up to 30 seconds).");
+        resp = await api.extractAudio(audioFile, sttMode, sttLang, refValue);
       } else {
-        if (!transcript.trim()) throw new Error("Please paste a conversation transcript first.");
-        resp = await api.extractText(transcript, refIso);
+        if (!transcript.trim()) throw new Error("Please paste a call note or WhatsApp message first.");
+        resp = await api.extractText(transcript, refValue);
       }
       setExtractionResp(resp);
       setCandidates(
@@ -142,16 +204,17 @@ export default function App() {
           localId: `${Date.now()}-${idx}`,
         }))
       );
+      setShowSource(false);
+      setShowQuestions(false);
+      setExpandedCards({});
       setView("review");
       if (resp.extraction.commitments.length === 0) {
-        flash("No explicit commitments detected. Nothing was saved.");
+        flash("No clear promises found in this message.");
       } else {
-        flash(
-          `Extracted ${resp.extraction.commitments.length} candidate commitment(s) with ${resp.sarvam_model}. Review and confirm before saving.`
-        );
+        flash(`Found ${resp.extraction.commitments.length} promise(s). Quick-check and tap Save.`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Extraction failed.");
+      setError(err instanceof Error ? err.message : "Could not read this message. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -165,11 +228,16 @@ export default function App() {
     setCandidates((prev) => prev.filter((c) => c.localId !== localId));
   };
 
+  const toggleCardExpand = (localId: string) => {
+    setExpandedCards((prev) => ({ ...prev, [localId]: !prev[localId] }));
+  };
+
   const addBlankCandidate = () => {
+    const newId = `${Date.now()}-new`;
     setCandidates((prev) => [
       ...prev,
       {
-        localId: `${Date.now()}-new`,
+        localId: newId,
         description: "",
         responsible_party: null,
         beneficiary: null,
@@ -182,12 +250,13 @@ export default function App() {
         missing_information: [],
       },
     ]);
+    setExpandedCards((prev) => ({ ...prev, [newId]: true }));
   };
 
   const handleConfirmSave = async () => {
     const valid = candidates.filter((c) => c.description.trim().length > 0);
     if (valid.length === 0) {
-      setError("Add at least one commitment with a description before saving.");
+      setError("Please add a short title for at least one promise before saving.");
       return;
     }
     setBusy(true);
@@ -214,11 +283,12 @@ export default function App() {
       setCandidates([]);
       setTranscript("");
       setAudioFile(null);
+      setReferenceDate(todayLocalDate());
       await Promise.all([loadOverview(), loadCommitments()]);
-      flash(`Saved ${saved.length} confirmed commitment(s) to SQLite.`);
+      flash(`Saved ${saved.length} promise(s) to your register.`);
       setView("commitments");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save commitments.");
+      setError(err instanceof Error ? err.message : "Could not save promises.");
     } finally {
       setBusy(false);
     }
@@ -232,7 +302,7 @@ export default function App() {
       await Promise.all([loadOverview(), loadCommitments()]);
       flash(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load demo data.");
+      setError(err instanceof Error ? err.message : "Could not load sample data.");
     } finally {
       setBusy(false);
     }
@@ -244,9 +314,9 @@ export default function App() {
     try {
       const res = await api.clearDemo();
       await Promise.all([loadOverview(), loadCommitments()]);
-      flash(`Removed ${res.deleted} demo commitment(s).`);
+      flash(`Cleared ${res.deleted} demo items.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to clear demo data.");
+      setError(err instanceof Error ? err.message : "Could not clear demo data.");
     } finally {
       setBusy(false);
     }
@@ -258,9 +328,9 @@ export default function App() {
     try {
       const res = await api.speak(text);
       playBase64Wav(res.audio_base64, res.mime_type);
-      flash(`Playing voice audio via Sarvam ${res.model}.`);
+      flash("Playing voice summary…");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Voice synthesis failed.");
+      setError(err instanceof Error ? err.message : "Could not play audio.");
     } finally {
       setTtsBusy(false);
     }
@@ -282,9 +352,9 @@ export default function App() {
       const updated = await api.getCommitment(selectedDetail.id);
       setSelectedDetail(updated);
       void loadOverview();
-      flash("Event recorded in immutable history. Completion claims remain unverified until explicitly verified.");
+      flash("Update saved. Remember to verify with proof when complete.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to record event.");
+      setError(err instanceof Error ? err.message : "Could not save update.");
     } finally {
       setBusy(false);
     }
@@ -305,9 +375,13 @@ export default function App() {
       setVerifyEvidence("");
       setVerifyNotes("");
       void loadOverview();
-      flash(`Verification recorded: ${verifyOutcome.replace("_", " ")}.`);
+      flash(
+        verifyOutcome === "verified_completed"
+          ? "Marked as Verified Complete!"
+          : `Saved outcome: ${verifyOutcome.replace("_", " ")}.`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Verification failed.");
+      setError(err instanceof Error ? err.message : "Could not save verification.");
     } finally {
       setBusy(false);
     }
@@ -320,471 +394,623 @@ export default function App() {
     try {
       const updated = await api.updateCommitment(selectedDetail.id, {
         responsible_party: editOwner,
-        deadline_iso: editDeadlineIso ? new Date(editDeadlineIso).toISOString() : undefined,
-        clear_deadline: !editDeadlineIso && Boolean(selectedDetail.deadline),
+        deadline_iso: editDeadlineDate || undefined,
+        clear_deadline: !editDeadlineDate && Boolean(selectedDetail.deadline),
       });
       setSelectedDetail(updated);
       void loadOverview();
-      flash("Commitment owner/deadline updated and logged.");
+      flash("Saved owner & due date.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Update failed.");
+      setError(err instanceof Error ? err.message : "Could not update details.");
     } finally {
       setBusy(false);
     }
   };
 
-  const navItems: Array<{ id: View; label: string; show?: boolean }> = [
-    { id: "overview", label: "Overview" },
-    { id: "capture", label: "Capture" },
-    { id: "review", label: `Review${candidates.length ? ` (${candidates.length})` : ""}`, show: Boolean(extractionResp) || candidates.length > 0 },
-    { id: "commitments", label: "Commitments" },
-  ];
-
+  const hasReview = Boolean(extractionResp) || candidates.length > 0;
   const briefingText = dashboard
-    ? `RecallOps briefing. You have ${dashboard.open_count} open commitments, ${dashboard.overdue_count} overdue, ${dashboard.awaiting_verification_count} awaiting verification, and ${dashboard.verified_completed_count} verified complete.`
+    ? `Namaste. You have ${dashboard.open_count} open promises. ${dashboard.overdue_count} overdue, ${dashboard.awaiting_verification_count} waiting for proof, and ${dashboard.verified_completed_count} verified done.`
     : "";
 
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setView("overview")}
-              className="text-left"
-            >
-              <span className="block text-base font-semibold tracking-tight text-slate-900">
-                RecallOps
-              </span>
-              <span className="block text-[11px] text-slate-500">
-                Never let a business commitment disappear.
-              </span>
-            </button>
-          </div>
+  const go = (next: View) => {
+    setError(null);
+    setView(next);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
-          <nav className="flex flex-wrap items-center gap-1" aria-label="Main navigation">
-            {navItems
-              .filter((n) => n.show !== false)
-              .map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setView(item.id);
-                  }}
-                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                    view === item.id || (view === "detail" && item.id === "commitments")
-                      ? "bg-slate-900 text-white"
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+  const primaryNav: Array<{ id: View; label: string; shortLabel: string; icon: React.ReactNode; badge?: number }> = [
+    { id: "overview", label: "Home", shortLabel: "Home", icon: <IconHome className="h-[18px] w-[18px]" /> },
+    { id: "capture", label: "Add Note", shortLabel: "Add", icon: <IconPlusCircle className="h-[18px] w-[18px]" /> },
+    ...(hasReview
+      ? [
+          {
+            id: "review" as View,
+            label: "Review",
+            shortLabel: "Review",
+            icon: <IconCheckSquare className="h-[18px] w-[18px]" />,
+            badge: candidates.length,
+          },
+        ]
+      : []),
+    { id: "commitments", label: "Promises", shortLabel: "List", icon: <IconList className="h-[18px] w-[18px]" /> },
+  ];
+
+  const isActive = (id: View) => view === id || (view === "detail" && id === "commitments");
+
+  return (
+    <div className="min-h-screen bg-[#F6F7F9] pb-24 text-slate-900 md:pb-12">
+      {/* Top Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
+          <button type="button" onClick={() => go("overview")} className="flex items-center gap-2.5 text-left">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-700 text-white shadow-sm">
+              <IconBrand className="h-5 w-5" />
+            </span>
+            <span className="leading-tight">
+              <span className="block text-[15px] font-bold tracking-tight text-slate-900">RecallOps</span>
+              <span className="hidden text-[11px] font-medium text-slate-500 sm:block">Business Promise Register</span>
+            </span>
+          </button>
+
+          {/* Desktop nav pills */}
+          <nav className="hidden items-center gap-1 rounded-xl bg-slate-100/90 p-1 md:flex" aria-label="Main navigation">
+            {primaryNav.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => go(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${
+                  isActive(item.id)
+                    ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/70"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {item.label}
+                {typeof item.badge === "number" && (
+                  <span className="rounded-full bg-teal-700 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
           </nav>
 
+          {/* Live status chip */}
           <div className="flex items-center gap-2">
             {health && (
               <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 ring-inset ${
                   health.sarvam_configured
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-amber-200 bg-amber-50 text-amber-800"
+                    ? "bg-emerald-50 text-emerald-700 ring-emerald-200/80"
+                    : "bg-amber-50 text-amber-800 ring-amber-200/80"
                 }`}
-                title={`Extraction: ${health.models.extraction} | STT: ${health.models.stt} | TTS: ${health.models.tts}`}
+                title={`AI: ${health.models.extraction} · Voice: ${health.models.stt}`}
               >
-                {health.sarvam_configured ? "Sarvam Live" : "Sarvam Key Missing"}
+                <span className={`h-1.5 w-1.5 rounded-full ${health.sarvam_configured ? "bg-emerald-500" : "bg-amber-500"}`} />
+                {health.sarvam_configured ? "AI Ready" : "Key Missing"}
               </span>
             )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      {/* Main Content */}
+      <main className="mx-auto max-w-5xl px-4 py-5 sm:px-6 sm:py-7">
+        {/* Toasts */}
         {error && (
-          <div role="alert" className="mb-4 flex items-center justify-between rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
-            <span>{error}</span>
-            <button type="button" onClick={() => setError(null)} className="ml-4 text-xs font-semibold underline">
-              Dismiss
+          <div
+            role="alert"
+            className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-sm"
+          >
+            <div className="flex items-start gap-2.5">
+              <IconAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span>{error}</span>
+            </div>
+            <button type="button" onClick={() => setError(null)} className="shrink-0 text-xs font-semibold text-rose-700 hover:underline">
+              Close
             </button>
           </div>
         )}
         {notice && (
-          <div className="mb-4 flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
-            <span>{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} className="ml-4 text-xs font-semibold underline">
-              Dismiss
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900 shadow-sm">
+            <span className="font-medium">{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} className="shrink-0 text-xs font-semibold text-teal-800 hover:underline">
+              OK
             </button>
           </div>
         )}
 
-        {/* OVERVIEW */}
+        {/* ==================== HOME / OVERVIEW ==================== */}
         {view === "overview" && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-xl font-semibold text-slate-900">Commitment Overview</h1>
-                <p className="text-sm text-slate-500">
-                  Track promises from calls, voice notes, and messages — verified by evidence.
-                </p>
+          <div className="space-y-5">
+            {/* Hero Action Banner */}
+            <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-teal-900 p-5 text-white shadow-sm sm:p-7">
+              <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
+                <div className="max-w-lg">
+                  <p className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-medium text-teal-100 ring-1 ring-white/15">
+                    <IconSparkle className="h-3.5 w-3.5" />
+                    English · Hindi · Hinglish
+                  </p>
+                  <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
+                    Never forget a promise.
+                  </h1>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                    Paste a WhatsApp message or upload a voice note. RecallOps tracks deadlines, reminds you to follow up, and checks proof before closing.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => go("capture")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-slate-900 shadow-sm transition hover:bg-teal-50"
+                  >
+                    <IconPlusCircle className="h-4 w-4 text-teal-700" />
+                    Add Call or Voice Note
+                  </button>
+                  <div className="flex items-center justify-center gap-3 text-xs text-slate-300">
+                    {dashboard && dashboard.total > 0 && health?.sarvam_configured && (
+                      <button
+                        type="button"
+                        disabled={ttsBusy}
+                        onClick={() => void handleSpeak(briefingText)}
+                        className="inline-flex items-center gap-1 font-medium text-teal-200 hover:text-white disabled:opacity-50"
+                      >
+                        <IconVolume className="h-3.5 w-3.5" />
+                        {ttsBusy ? "Loading…" : "Listen summary"}
+                      </button>
+                    )}
+                    {!dashboard?.demo_data_present ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSeedDemo()}
+                        className="underline decoration-slate-400 underline-offset-2 hover:text-white disabled:opacity-50"
+                      >
+                        Try sample data
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleClearDemo()}
+                        className="text-amber-300 underline underline-offset-2 hover:text-amber-200 disabled:opacity-50"
+                      >
+                        Clear sample data
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {dashboard && dashboard.total > 0 && health?.sarvam_configured && (
-                  <button
-                    type="button"
-                    disabled={ttsBusy}
-                    onClick={() => void handleSpeak(briefingText)}
-                    className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    {ttsBusy ? "Generating audio…" : "Listen (Bulbul)"}
-                  </button>
-                )}
-                {!dashboard?.demo_data_present ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSeedDemo()}
-                    className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Load Demo Data
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleClearDemo()}
-                    className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                  >
-                    Clear Demo Data
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setView("capture")}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-                >
-                  + Capture Conversation
-                </button>
-              </div>
-            </div>
+            </section>
 
             {dashboard?.demo_data_present && (
-              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Synthetic <strong>DEMO DATA</strong> is currently loaded for presentation alongside any real captured commitments.
-              </p>
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200/80 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900">
+                <span>Showing <strong>sample data</strong> alongside your real entries for easy testing.</span>
+                <button type="button" onClick={() => void handleClearDemo()} className="shrink-0 font-semibold underline">
+                  Remove
+                </button>
+              </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              {[
-                { label: "Open", value: dashboard?.open_count ?? 0, tone: "text-slate-900" },
-                { label: "Overdue", value: dashboard?.overdue_count ?? 0, tone: "text-red-700" },
-                { label: "Due Soon (48h)", value: dashboard?.due_soon_count ?? 0, tone: "text-slate-900" },
-                { label: "Awaiting Verification", value: dashboard?.awaiting_verification_count ?? 0, tone: "text-amber-700" },
-                { label: "Verified Done", value: dashboard?.verified_completed_count ?? 0, tone: "text-emerald-700" },
-              ].map((stat) => (
-                <div key={stat.label} className="rounded-lg border border-slate-200 bg-white p-4">
-                  <p className="text-xs font-medium text-slate-500">{stat.label}</p>
-                  <p className={`mt-1 text-2xl font-semibold ${stat.tone}`}>{stat.value}</p>
+            {/* 4 Clean Summary Tiles */}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("overdue");
+                  go("commitments");
+                }}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-rose-200 hover:shadow-sm"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-500">Overdue</span>
+                  <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
                 </div>
-              ))}
+                <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  {dashboard?.overdue_count ?? 0}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Need follow-up</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("promised");
+                  go("commitments");
+                }}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-teal-200 hover:shadow-sm"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-500">Due Soon</span>
+                  <span className="h-2.5 w-2.5 rounded-full bg-teal-600" />
+                </div>
+                <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  {dashboard?.due_soon_count ?? 0}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Next 48 hours</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("reported_completed");
+                  go("commitments");
+                }}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-amber-200 hover:shadow-sm"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-500">Waiting Proof</span>
+                  <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                </div>
+                <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  {dashboard?.awaiting_verification_count ?? 0}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Check bill / photo</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("verified_completed");
+                  go("commitments");
+                }}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-emerald-200 hover:shadow-sm"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-500">Verified Done</span>
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                </div>
+                <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  {dashboard?.verified_completed_count ?? 0}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Closed with proof</p>
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-              <section className="rounded-lg border border-slate-200 bg-white lg:col-span-2">
-                <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-                  <h2 className="text-sm font-semibold text-slate-900">Needs Attention</h2>
-                  <button
-                    type="button"
-                    onClick={() => setView("commitments")}
-                    className="text-xs font-medium text-slate-600 hover:text-slate-900"
-                  >
-                    View all →
-                  </button>
-                </div>
-                {!dashboard || dashboard.attention_items.length === 0 ? (
-                  <div className="p-6 text-center text-sm text-slate-500">
+            {/* Needs Attention List */}
+            <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5 sm:px-5">
+                <h2 className="text-sm font-semibold text-slate-900">Needs Your Attention</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    go("commitments");
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-semibold text-teal-700 hover:text-teal-900"
+                >
+                  See all
+                  <IconChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {!dashboard || dashboard.attention_items.length === 0 ? (
+                <div className="px-5 py-10 text-center">
+                  <p className="text-sm font-medium text-slate-700">
+                    {dashboard?.total === 0 ? "Your register is empty" : "All caught up!"}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
                     {dashboard?.total === 0
-                      ? "No commitments yet. Capture a conversation or load demo data to get started."
-                      : "Nothing overdue, disputed, or due soon right now."}
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-slate-100">
-                    {dashboard.attention_items.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => void openDetail(item.id)}
-                          className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-slate-900">
-                              {item.description}
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              {item.responsible_party ?? "Unassigned"} ·{" "}
-                              {item.deadline ? formatDate(item.deadline) : item.deadline_text ? `"${item.deadline_text}" (unconfirmed)` : "No deadline"}
-                            </p>
-                            {item.warnings[0] && (
-                              <p className="mt-1 text-xs text-amber-800">
-                                ⚠ {item.warnings[0].message}
-                              </p>
-                            )}
-                          </div>
-                          <StatusBadge status={item.status} />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white">
-                <div className="border-b border-slate-200 px-4 py-3">
-                  <h2 className="text-sm font-semibold text-slate-900">Recently Verified</h2>
+                      ? "Tap 'Add Call or Voice Note' above to extract your first promise."
+                      : "No overdue or waiting-proof items right now."}
+                  </p>
                 </div>
-                {!dashboard || dashboard.recent_completed.length === 0 ? (
-                  <p className="p-6 text-center text-sm text-slate-500">No verified completions yet.</p>
-                ) : (
-                  <ul className="divide-y divide-slate-100">
-                    {dashboard.recent_completed.map((item) => (
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {dashboard.attention_items.map((item) => {
+                    const dl = dateDisplay(item.deadline, item.deadline_text);
+                    return (
                       <li key={item.id}>
                         <button
                           type="button"
                           onClick={() => void openDetail(item.id)}
-                          className="block w-full px-4 py-3 text-left hover:bg-slate-50"
+                          className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-slate-50/80 sm:px-5"
                         >
-                          <p className="text-sm font-medium text-slate-900">{item.description}</p>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            {item.responsible_party ?? "Unassigned"} · Verified {formatDate(item.completed_at)}
-                          </p>
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold uppercase text-slate-600">
+                            {ownerInitials(item.responsible_party)}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-slate-900">{item.description}</p>
+                            <p className="mt-0.5 truncate text-xs text-slate-500">
+                              {item.responsible_party?.replace(/\(demo\)/i, "").trim() || "Owner needed"} ·{" "}
+                              <span className={item.is_overdue ? "font-medium text-rose-600" : dl.unconfirmed ? "text-amber-700" : ""}>
+                                {dl.text}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <StatusBadge status={item.status} />
+                            <IconChevronRight className="hidden h-4 w-4 text-slate-300 sm:block" />
+                          </div>
                         </button>
                       </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </div>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
           </div>
         )}
 
-        {/* CAPTURE */}
+        {/* ==================== ADD NOTE / CAPTURE ==================== */}
         {view === "capture" && (
-          <div className="mx-auto max-w-3xl space-y-5">
+          <div className="mx-auto max-w-2xl space-y-5">
             <div>
-              <h1 className="text-xl font-semibold text-slate-900">Capture Conversation</h1>
-              <p className="text-sm text-slate-500">
-                Paste a call transcript / message or upload a voice note (≤30s). Sarvam AI extracts explicit commitments for your review before saving.
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Add a Call or Message</h1>
+              <p className="mt-1 text-sm text-slate-500">
+                Works with English, Hindi, or Hinglish. You will check everything before saving.
               </p>
             </div>
 
-            <div className="flex gap-2">
+            {/* Clean segmented switcher */}
+            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-200/70 p-1">
               <button
                 type="button"
                 onClick={() => setCaptureMode("text")}
-                className={`rounded-md border px-3 py-1.5 text-sm font-medium ${
-                  captureMode === "text"
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-300 bg-white text-slate-700"
+                className={`inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition ${
+                  captureMode === "text" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Text Transcript (Sarvam 105B)
+                <IconMessage className="h-4 w-4" />
+                Paste Text
               </button>
               <button
                 type="button"
                 onClick={() => setCaptureMode("audio")}
-                className={`rounded-md border px-3 py-1.5 text-sm font-medium ${
-                  captureMode === "audio"
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-300 bg-white text-slate-700"
+                className={`inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition ${
+                  captureMode === "audio" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Voice Note / Audio (Saaras v4 + 105B)
+                <IconMic className="h-4 w-4" />
+                Voice Note
               </button>
             </div>
 
-            <form onSubmit={handleExtract} className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
+            <form
+              onSubmit={handleExtract}
+              className="space-y-5 rounded-3xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-6"
+            >
               {captureMode === "text" ? (
                 <>
                   <div>
-                    <label htmlFor="transcript" className="block text-sm font-medium text-slate-700">
-                      Conversation transcript (English, Hindi, or Hinglish)
+                    <label htmlFor="transcript" className="block text-sm font-semibold text-slate-800">
+                      What did they say?
                     </label>
                     <textarea
                       id="transcript"
-                      rows={5}
+                      rows={4}
                       value={transcript}
                       onChange={(e) => setTranscript(e.target.value)}
-                      placeholder="e.g. We will deliver 500 units to your warehouse by Monday morning. I will also send the dispatch receipt tomorrow."
-                      className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                      placeholder="Example: Monday subah 500 units godown pahunch jayenge. Dispatch receipt kal bhej dunga."
+                      className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50/60 px-4 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15"
                     />
                   </div>
+
+                  {/* Clean horizontal sample chips */}
                   <div>
-                    <p className="text-xs font-medium text-slate-500">Quick demo transcripts (synthetic):</p>
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {samples.map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => setTranscript(s.transcript)}
-                          className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:border-slate-400"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-slate-800">{s.title}</span>
-                            <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-700">
-                              {s.tag}
-                            </span>
-                          </div>
-                          <p className="mt-1 line-clamp-2 text-slate-500">{s.transcript}</p>
-                        </button>
-                      ))}
+                    <p className="text-xs font-medium text-slate-500">Or try a quick example:</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {samples.map((s) => {
+                        const meta = SAMPLE_LABELS[s.id] ?? { label: s.title, hint: s.tag };
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => setTranscript(s.transcript)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-teal-400 hover:bg-teal-50/50 hover:text-teal-900"
+                          >
+                            <span>{meta.label}</span>
+                            <span className="text-[10px] text-slate-400">· {meta.hint}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="space-y-3">
-                  <div>
-                    <label htmlFor="audio-file" className="block text-sm font-medium text-slate-700">
-                      Upload audio file (WAV, MP3, M4A, OGG, FLAC — max 30s for sync REST)
-                    </label>
+                <div className="space-y-4">
+                  <label
+                    htmlFor="audio-file"
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition ${
+                      audioFile
+                        ? "border-teal-400 bg-teal-50/40"
+                        : "border-slate-300 bg-slate-50/60 hover:border-teal-400 hover:bg-teal-50/20"
+                    }`}
+                  >
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-teal-700 shadow-sm ring-1 ring-slate-200">
+                      <IconMic className="h-5 w-5" />
+                    </span>
+                    <span className="mt-3 text-sm font-semibold text-slate-800">
+                      {audioFile ? audioFile.name : "Tap to choose voice note"}
+                    </span>
+                    <span className="mt-1 text-xs text-slate-500">
+                      WhatsApp audio, MP3, WAV, M4A · up to 30 seconds
+                    </span>
                     <input
                       id="audio-file"
                       type="file"
                       accept="audio/*"
                       onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-                      className="mt-1.5 block w-full text-sm text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-slate-50 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-700"
+                      className="sr-only"
                     />
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="stt-mode" className="block text-xs font-medium text-slate-600">
-                        Saaras mode
-                      </label>
-                      <select
-                        id="stt-mode"
-                        value={sttMode}
-                        onChange={(e) => setSttMode(e.target.value)}
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-                      >
-                        <option value="codemix">codemix (Hinglish / code-mixed)</option>
-                        <option value="transcribe">transcribe (original script)</option>
-                        <option value="translate">translate (to English)</option>
-                      </select>
-                    </div>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="stt-lang" className="block text-xs font-medium text-slate-600">
-                        Language hint
+                        Language
                       </label>
                       <select
                         id="stt-lang"
                         value={sttLang}
                         onChange={(e) => setSttLang(e.target.value)}
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-600 focus:outline-none"
                       >
-                        <option value="auto">Auto-detect</option>
-                        <option value="en-IN">English (India)</option>
+                        <option value="auto">Auto detect</option>
                         <option value="hi-IN">Hindi</option>
+                        <option value="en-IN">English (India)</option>
+                        <option value="mr-IN">Marathi</option>
                         <option value="ta-IN">Tamil</option>
                         <option value="te-IN">Telugu</option>
-                        <option value="mr-IN">Marathi</option>
                         <option value="bn-IN">Bengali</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="stt-mode" className="block text-xs font-medium text-slate-600">
+                        Style
+                      </label>
+                      <select
+                        id="stt-mode"
+                        value={sttMode}
+                        onChange={(e) => setSttMode(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-600 focus:outline-none"
+                      >
+                        <option value="codemix">Hinglish (Mixed)</option>
+                        <option value="transcribe">Original script</option>
+                        <option value="translate">Translate to English</option>
                       </select>
                     </div>
                   </div>
                 </div>
               )}
 
-              <div>
-                <label htmlFor="ref-date" className="block text-xs font-medium text-slate-600">
-                  Reference date/time (optional — leave blank to keep relative phrases like “Monday morning” unconfirmed)
-                </label>
-                <input
-                  id="ref-date"
-                  type="datetime-local"
-                  value={referenceDate}
-                  onChange={(e) => setReferenceDate(e.target.value)}
-                  className="mt-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-                />
+              {/* Message Date — defaults to TODAY, editable in one tap */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-slate-600 ring-1 ring-slate-200/80">
+                    <IconCalendar className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <label htmlFor="ref-date" className="block text-xs font-semibold text-slate-800">
+                      Message date
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Helps calculate “tomorrow” or “Monday”
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="ref-date"
+                    type="date"
+                    value={referenceDate}
+                    onChange={(e) => setReferenceDate(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 focus:border-teal-600 focus:outline-none"
+                  />
+                  {referenceDate ? (
+                    <button
+                      type="button"
+                      onClick={() => setReferenceDate("")}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                      title="Leave blank if you want relative dates kept unconfirmed"
+                    >
+                      Clear
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setReferenceDate(todayLocalDate())}
+                      className="text-xs font-semibold text-teal-700 hover:underline"
+                    >
+                      Today
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {busy
-                    ? captureMode === "audio"
-                      ? "Transcribing & extracting with Sarvam…"
-                      : "Extracting with Sarvam 105B…"
-                    : "Extract Commitments"}
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-teal-700 px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-60"
+              >
+                {busy ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                    {captureMode === "audio" ? "Listening & reading…" : "Finding promises…"}
+                  </>
+                ) : (
+                  <>
+                    <IconSparkle className="h-4 w-4" />
+                    Find Promises
+                  </>
+                )}
+              </button>
             </form>
           </div>
         )}
 
-        {/* REVIEW */}
+        {/* ==================== REVIEW (Clean & Mobile-First!) ==================== */}
         {view === "review" && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="mx-auto max-w-2xl space-y-4 pb-20">
+            {/* Compact Header */}
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h1 className="text-xl font-semibold text-slate-900">Review Extracted Commitments</h1>
-                <p className="text-sm text-slate-500">
-                  Edit details, clarify ambiguous dates, or remove false positives before saving.
+                <h1 className="text-xl font-bold tracking-tight text-slate-900">
+                  {candidates.length === 0
+                    ? "No Promises Found"
+                    : `${candidates.length} ${candidates.length === 1 ? "Promise" : "Promises"} Found`}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Check the names and dates below, then tap Save.
                 </p>
               </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setView("capture")}
-                  className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700"
-                >
-                  Back to Capture
-                </button>
-                <button
-                  type="button"
-                  onClick={addBlankCandidate}
-                  className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700"
-                >
-                  + Add Manual Row
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || candidates.length === 0}
-                  onClick={() => void handleConfirmSave()}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {busy ? "Saving…" : `Confirm & Save (${candidates.length})`}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={addBlankCandidate}
+                className="shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300"
+              >
+                + Add row
+              </button>
             </div>
 
+            {/* Collapsible Context Pills (collapsed by default so mobile stays ultra clean!) */}
             {extractionResp && (
-              <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <span>
-                    Source: <strong>{extractionResp.source_type}</strong>
-                    {extractionResp.stt_model ? ` · STT: ${extractionResp.stt_model}` : ""}
-                    {` · Extraction: ${extractionResp.sarvam_model}`}
-                  </span>
-                  {extractionResp.detected_language && (
-                    <span>Language: {extractionResp.detected_language}</span>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSource((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      showSource
+                        ? "border-slate-800 bg-slate-900 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <IconMessage className="h-3.5 w-3.5" />
+                    Original message
+                    <IconChevronDown className={`h-3.5 w-3.5 transition ${showSource ? "rotate-180" : ""}`} />
+                  </button>
+
+                  {extractionResp.extraction.clarification_questions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuestions((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                        showQuestions
+                          ? "border-amber-600 bg-amber-600 text-white"
+                          : "border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                      }`}
+                    >
+                      <IconAlert className="h-3.5 w-3.5" />
+                      {extractionResp.extraction.clarification_questions.length} to check
+                      <IconChevronDown className={`h-3.5 w-3.5 transition ${showQuestions ? "rotate-180" : ""}`} />
+                    </button>
                   )}
                 </div>
-                <p className="mt-2 whitespace-pre-wrap rounded bg-slate-50 p-3 text-slate-800">
-                  {extractionResp.source_transcript}
-                </p>
-                {extractionResp.extraction.source_summary && (
-                  <p className="mt-2 text-xs text-slate-600">
-                    <strong>Summary:</strong> {extractionResp.extraction.source_summary}
-                  </p>
+
+                {showSource && (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-3.5 text-xs leading-relaxed text-slate-700">
+                    <p className="whitespace-pre-wrap">{extractionResp.source_transcript}</p>
+                    {extractionResp.detected_language && (
+                      <p className="mt-2 text-[11px] text-slate-400">
+                        Detected language: {extractionResp.detected_language}
+                      </p>
+                    )}
+                  </div>
                 )}
-                {extractionResp.extraction.clarification_questions.length > 0 && (
-                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3">
-                    <p className="text-xs font-semibold text-amber-900">Clarification questions</p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-800">
+
+                {showQuestions && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                    <ul className="list-disc space-y-1 pl-4">
                       {extractionResp.extraction.clarification_questions.map((q, i) => (
                         <li key={i}>{q}</li>
                       ))}
@@ -794,510 +1020,642 @@ export default function App() {
               </div>
             )}
 
+            {/* Clean Scannable Promise Cards */}
             {candidates.length === 0 ? (
-              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-                No candidate commitments to save. You can capture another conversation or add a manual row above.
+              <div className="rounded-3xl border border-slate-200/80 bg-white p-8 text-center">
+                <p className="text-sm font-medium text-slate-700">Nothing to save from this message.</p>
+                <p className="mt-1 text-xs text-slate-500">Try another message or add a promise manually.</p>
+                <button
+                  type="button"
+                  onClick={() => go("capture")}
+                  className="mt-4 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Add another message
+                </button>
               </div>
             ) : (
-              <div className="space-y-4">
-                {candidates.map((c, idx) => (
-                  <div key={c.localId} className="rounded-lg border border-slate-200 bg-white p-4">
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-500">#{idx + 1}</span>
-                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${c.explicitness === "explicit" ? "bg-slate-100 text-slate-700" : "bg-amber-50 text-amber-800"}`}>
-                          {c.explicitness}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          Confidence: {Math.round(c.confidence * 100)}%
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeCandidate(c.localId)}
-                        className="text-xs font-medium text-red-600 hover:underline"
-                      >
-                        Remove
-                      </button>
-                    </div>
+              <div className="space-y-3">
+                {candidates.map((c, idx) => {
+                  const isOpen = Boolean(expandedCards[c.localId]);
+                  const needsCheck = !c.responsible_party || (!c.deadline_iso && c.deadline_text) || c.confidence < 0.75;
+                  return (
+                    <div
+                      key={c.localId}
+                      className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+                    >
+                      <div className="p-4">
+                        {/* Title row */}
+                        <div className="flex items-start gap-2.5">
+                          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-teal-50 text-xs font-bold text-teal-800">
+                            {idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={c.description}
+                            aria-label="Promise description"
+                            placeholder="What was promised?"
+                            onChange={(e) => updateCandidate(c.localId, { description: e.target.value })}
+                            className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-[15px] font-semibold text-slate-900 placeholder:text-slate-400 hover:border-slate-200 focus:border-teal-600 focus:bg-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeCandidate(c.localId)}
+                            aria-label="Remove promise"
+                            className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <IconTrash className="h-4 w-4" />
+                          </button>
+                        </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs font-medium text-slate-600">Description</label>
-                        <input
-                          type="text"
-                          value={c.description}
-                          onChange={(e) => updateCandidate(c.localId, { description: e.target.value })}
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600">Responsible party</label>
-                        <input
-                          type="text"
-                          value={c.responsible_party ?? ""}
-                          placeholder="Missing — clarify owner"
-                          onChange={(e) => updateCandidate(c.localId, { responsible_party: e.target.value || null })}
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600">Beneficiary</label>
-                        <input
-                          type="text"
-                          value={c.beneficiary ?? ""}
-                          placeholder="Optional"
-                          onChange={(e) => updateCandidate(c.localId, { beneficiary: e.target.value || null })}
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600">Original deadline phrase</label>
-                        <input
-                          type="text"
-                          value={c.deadline_text ?? ""}
-                          placeholder="e.g. Monday morning"
-                          onChange={(e) => updateCandidate(c.localId, { deadline_text: e.target.value || null })}
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600">
-                          Confirmed deadline (optional ISO date/time)
-                        </label>
-                        <input
-                          type="datetime-local"
-                          value={c.deadline_iso ? c.deadline_iso.slice(0, 16) : ""}
-                          onChange={(e) =>
-                            updateCandidate(c.localId, {
-                              deadline_iso: e.target.value ? new Date(e.target.value).toISOString() : null,
-                            })
-                          }
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs font-medium text-slate-600">Expected evidence</label>
-                        <input
-                          type="text"
-                          value={c.expected_evidence ?? ""}
-                          placeholder="e.g. Signed GRN, dispatch receipt, NEFT UTR"
-                          onChange={(e) => updateCandidate(c.localId, { expected_evidence: e.target.value || null })}
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                    </div>
+                        {/* Only the 2 essential fields visible up front: WHO + WHEN */}
+                        <div className="mt-3 grid grid-cols-1 gap-2.5 pl-8 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500">Who promised?</label>
+                            <input
+                              type="text"
+                              value={c.responsible_party ?? ""}
+                              placeholder="Add name / supplier"
+                              onChange={(e) => updateCandidate(c.localId, { responsible_party: e.target.value || null })}
+                              className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm focus:border-teal-600 focus:outline-none ${
+                                !c.responsible_party
+                                  ? "border-amber-300 bg-amber-50/40 placeholder:text-amber-700/70"
+                                  : "border-slate-200 bg-slate-50/50"
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500">
+                              Due date{" "}
+                              {c.deadline_text && (
+                                <span className="font-normal text-slate-400">(“{c.deadline_text}”)</span>
+                              )}
+                            </label>
+                            <input
+                              type="date"
+                              value={toDateInputValue(c.deadline_iso)}
+                              onChange={(e) =>
+                                updateCandidate(c.localId, {
+                                  deadline_iso: e.target.value || null,
+                                })
+                              }
+                              className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm focus:border-teal-600 focus:outline-none ${
+                                !c.deadline_iso && c.deadline_text
+                                  ? "border-amber-300 bg-amber-50/40"
+                                  : "border-slate-200 bg-slate-50/50"
+                              }`}
+                            />
+                          </div>
+                        </div>
 
-                    {c.missing_information.length > 0 && (
-                      <p className="mt-2 text-xs text-amber-800">
-                        Missing / ambiguous: {c.missing_information.join(", ")}
-                      </p>
-                    )}
-                    {c.dependencies.length > 0 && (
-                      <p className="mt-1 text-xs text-slate-600">
-                        Depends on: {c.dependencies.join(", ")}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                        {/* Subtle footer strip */}
+                        <div className="mt-3 flex items-center justify-between pl-8 text-xs">
+                          <span className={`inline-flex items-center gap-1.5 font-medium ${needsCheck ? "text-amber-700" : "text-emerald-700"}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${needsCheck ? "bg-amber-500" : "bg-emerald-500"}`} />
+                            {needsCheck ? "Please check" : "Looks good"}
+                            {c.explicitness === "inferred" ? " · Implied" : ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleCardExpand(c.localId)}
+                            className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-slate-900"
+                          >
+                            {isOpen ? "Less" : "More details"}
+                            <IconChevronDown className={`h-3.5 w-3.5 transition ${isOpen ? "rotate-180" : ""}`} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Progressive disclosure extra fields */}
+                      {isOpen && (
+                        <div className="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/70 px-4 py-3.5 pl-12 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500">For whom / Location</label>
+                            <input
+                              type="text"
+                              value={c.beneficiary ?? ""}
+                              placeholder="Optional (e.g. Warehouse)"
+                              onChange={(e) => updateCandidate(c.localId, { beneficiary: e.target.value || null })}
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500">Proof to collect</label>
+                            <input
+                              type="text"
+                              value={c.expected_evidence ?? ""}
+                              placeholder="e.g. Bill, GRN, Photo, UTR"
+                              onChange={(e) => updateCandidate(c.localId, { expected_evidence: e.target.value || null })}
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500">Original time phrase</label>
+                            <input
+                              type="text"
+                              value={c.deadline_text ?? ""}
+                              placeholder="e.g. Monday morning"
+                              onChange={(e) => updateCandidate(c.localId, { deadline_text: e.target.value || null })}
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end text-[11px] text-slate-500">
+                            <span>AI certainty: <strong>{Math.round(c.confidence * 100)}%</strong></span>
+                            {c.dependencies.length > 0 && (
+                              <span className="mt-0.5 truncate">Linked to: {c.dependencies.join(", ")}</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Sticky Bottom Save Bar (easy thumb tap on mobile!) */}
+            {candidates.length > 0 && (
+              <div className="fixed bottom-16 left-0 right-0 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-md md:bottom-0">
+                <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => go("capture")}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConfirmSave()}
+                    className="flex-1 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-50 sm:flex-none sm:px-7"
+                  >
+                    {busy ? "Saving…" : `Save ${candidates.length} ${candidates.length === 1 ? "Promise" : "Promises"}`}
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
 
-        {/* COMMITMENTS LIST */}
+        {/* ==================== PROMISES LIST ==================== */}
         {view === "commitments" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h1 className="text-xl font-semibold text-slate-900">All Commitments</h1>
+            <div className="flex items-center justify-between gap-3">
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">All Promises</h1>
               <button
                 type="button"
-                onClick={() => setView("capture")}
-                className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+                onClick={() => go("capture")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-800"
               >
-                + Capture
+                <IconPlusCircle className="h-4 w-4" />
+                Add Note
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-white p-3">
-              <input
-                type="search"
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search description, owner, or transcript…"
-                className="min-w-[200px] flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-              />
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-              >
-                <option value="all">All statuses</option>
-                <option value="overdue">Overdue</option>
-                <option value="promised">Promised</option>
-                <option value="reported_completed">Reported Done</option>
-                <option value="verified_completed">Verified</option>
-                <option value="disputed">Disputed</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-              <select
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-              >
-                <option value="all">All sources</option>
-                <option value="text">Text</option>
-                <option value="audio">Audio</option>
-                <option value="manual">Manual</option>
-              </select>
+            {/* Search + Horizontal Status Pills */}
+            <div className="space-y-2.5">
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                    placeholder="Search promise or supplier name…"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  aria-label="Filter by source"
+                  className="hidden rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 sm:block"
+                >
+                  <option value="all">All types</option>
+                  <option value="text">Text</option>
+                  <option value="audio">Voice</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </div>
+
+              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                {STATUS_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                      statusFilter === f.id
+                        ? "bg-slate-900 text-white"
+                        : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:text-slate-900"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-              {commitments.length === 0 ? (
-                <div className="p-8 text-center text-sm text-slate-500">
-                  No commitments match your filters.
-                </div>
-              ) : (
-                <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-                  <thead className="bg-slate-50 text-xs font-medium uppercase tracking-wider text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3">Commitment</th>
-                      <th className="px-4 py-3">Owner</th>
-                      <th className="px-4 py-3">Deadline</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Source</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {commitments.map((item) => (
-                      <tr
+            {commitments.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-10 text-center">
+                <p className="text-sm font-medium text-slate-700">No matching promises</p>
+                <p className="mt-1 text-xs text-slate-500">Try clearing filters or add a new call note.</p>
+              </div>
+            ) : (
+              <>
+                {/* Mobile stacked cards */}
+                <div className="space-y-2.5 md:hidden">
+                  {commitments.map((item) => {
+                    const dl = dateDisplay(item.deadline, item.deadline_text);
+                    return (
+                      <button
                         key={item.id}
+                        type="button"
                         onClick={() => void openDetail(item.id)}
-                        className="cursor-pointer hover:bg-slate-50"
+                        className="block w-full rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] active:bg-slate-50"
                       >
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-slate-900">{item.description}</div>
-                          {item.warnings.length > 0 && (
-                            <div className="mt-0.5 text-xs text-amber-700">
-                              {item.warnings.length} flag(s): {item.warnings[0].message}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {item.responsible_party ?? <span className="italic text-slate-400">Unassigned</span>}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600">
-                          {item.deadline ? (
-                            <span>{formatDate(item.deadline)}</span>
-                          ) : item.deadline_text ? (
-                            <span className="text-amber-700">“{item.deadline_text}” (unconfirmed)</span>
-                          ) : (
-                            <span className="text-slate-400">None</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <p className="text-sm font-semibold text-slate-900">{item.description}</p>
                           <StatusBadge status={item.status} />
-                        </td>
-                        <td className="px-4 py-3 text-xs uppercase text-slate-500">
-                          {item.source_type}
-                          {item.organization_id === "DEMO_DATA" ? " · DEMO" : ""}
-                        </td>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                          <span>{item.responsible_party?.replace(/\(demo\)/i, "").trim() || "No owner"}</span>
+                          <span>·</span>
+                          <span className={item.is_overdue ? "font-semibold text-rose-600" : dl.unconfirmed ? "text-amber-700" : ""}>
+                            {dl.text}
+                          </span>
+                          {item.organization_id === "DEMO_DATA" && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Sample</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop clean table */}
+                <div className="hidden overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] md:block">
+                  <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
+                    <thead className="bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="px-5 py-3.5">Promise</th>
+                        <th className="px-4 py-3.5">Who</th>
+                        <th className="px-4 py-3.5">Due</th>
+                        <th className="px-5 py-3.5 text-right">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {commitments.map((item) => {
+                        const dl = dateDisplay(item.deadline, item.deadline_text);
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => void openDetail(item.id)}
+                            className="cursor-pointer transition hover:bg-slate-50/80"
+                          >
+                            <td className="px-5 py-4">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-slate-900">{item.description}</span>
+                                {item.organization_id === "DEMO_DATA" && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Sample</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-4 text-slate-600">
+                              {item.responsible_party?.replace(/\(demo\)/i, "").trim() || (
+                                <span className="italic text-slate-400">Needs owner</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-4 text-xs">
+                              <span className={item.is_overdue ? "font-semibold text-rose-600" : dl.unconfirmed ? "text-amber-700" : "text-slate-600"}>
+                                {dl.text}
+                              </span>
+                            </td>
+                            <td className="px-5 py-4 text-right">
+                              <StatusBadge status={item.status} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         )}
 
-        {/* DETAIL */}
+        {/* ==================== DETAIL ==================== */}
         {view === "detail" && selectedDetail && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setView("commitments")}
-                  className="mb-1 text-xs font-medium text-slate-500 hover:text-slate-900"
-                >
-                  ← Back to Commitments
-                </button>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-semibold text-slate-900">{selectedDetail.description}</h1>
+          <div className="mx-auto max-w-3xl space-y-4">
+            <button
+              type="button"
+              onClick={() => go("commitments")}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900"
+            >
+              <IconArrowLeft className="h-3.5 w-3.5" />
+              Back to list
+            </button>
+
+            {/* Hero card */}
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
                   <StatusBadge status={selectedDetail.status} />
-                </div>
-                <p className="mt-1 text-xs text-slate-500">
-                  ID: {selectedDetail.id.slice(0, 8)} · Source: {selectedDetail.source_type}
-                  {selectedDetail.organization_id === "DEMO_DATA" ? " · Synthetic DEMO DATA" : ""}
-                </p>
-              </div>
-            </div>
-
-            {selectedDetail.warnings.length > 0 && (
-              <div className="space-y-2">
-                {selectedDetail.warnings.map((w, idx) => (
-                  <div
-                    key={idx}
-                    className={`rounded-md border px-3 py-2 text-xs ${
-                      w.severity === "high"
-                        ? "border-red-200 bg-red-50 text-red-800"
-                        : w.severity === "warning"
-                        ? "border-amber-200 bg-amber-50 text-amber-900"
-                        : "border-slate-200 bg-slate-100 text-slate-700"
-                    }`}
-                  >
-                    <strong>{w.message}</strong> — <span className="opacity-80">Evidence: {w.evidence}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-              <div className="space-y-5 lg:col-span-2">
-                {/* Core metadata + inline owner/deadline confirmation */}
-                <section className="rounded-lg border border-slate-200 bg-white p-4">
-                  <h2 className="text-sm font-semibold text-slate-900">Commitment Details</h2>
-                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-500">Responsible party</label>
-                      <input
-                        type="text"
-                        value={editOwner}
-                        onChange={(e) => setEditOwner(e.target.value)}
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-500">
-                        Confirmed deadline ({selectedDetail.deadline_text ? `phrase: "${selectedDetail.deadline_text}"` : "no phrase"})
-                      </label>
-                      <input
-                        type="datetime-local"
-                        value={editDeadlineIso}
-                        onChange={(e) => setEditDeadlineIso(e.target.value)}
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium text-slate-500">Beneficiary</p>
-                      <p className="mt-1 text-sm text-slate-800">{selectedDetail.beneficiary ?? "Not specified"}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium text-slate-500">Expected evidence</p>
-                      <p className="mt-1 text-sm text-slate-800">{selectedDetail.expected_evidence ?? "Not specified"}</p>
-                    </div>
-                  </div>
-                  <div className="mt-3 flex justify-end">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleSaveDetails()}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                    >
-                      Save Owner / Deadline
-                    </button>
-                  </div>
-                </section>
-
-                {/* Source transcript */}
-                {selectedDetail.source_transcript && (
-                  <section className="rounded-lg border border-slate-200 bg-white p-4">
-                    <h2 className="text-sm font-semibold text-slate-900">Source Transcript</h2>
-                    <p className="mt-2 whitespace-pre-wrap rounded bg-slate-50 p-3 text-sm text-slate-800">
-                      {selectedDetail.source_transcript}
-                    </p>
-                  </section>
-                )}
-
-                {/* Dependencies */}
-                {(selectedDetail.dependency_details.length > 0 || selectedDetail.dependent_items.length > 0) && (
-                  <section className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-                    <h2 className="text-sm font-semibold text-slate-900">Dependencies</h2>
-                    {selectedDetail.dependency_details.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium text-slate-500">Depends on:</p>
-                        <ul className="mt-1 space-y-1">
-                          {selectedDetail.dependency_details.map((d) => (
-                            <li key={d.id}>
-                              <button
-                                type="button"
-                                onClick={() => void openDetail(d.id)}
-                                className="flex w-full items-center justify-between rounded border border-slate-200 px-3 py-2 text-left text-xs hover:bg-slate-50"
-                              >
-                                <span className="font-medium text-slate-800">{d.description}</span>
-                                <StatusBadge status={d.status} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {selectedDetail.dependent_items.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium text-slate-500">Blocks:</p>
-                        <ul className="mt-1 space-y-1">
-                          {selectedDetail.dependent_items.map((d) => (
-                            <li key={d.id}>
-                              <button
-                                type="button"
-                                onClick={() => void openDetail(d.id)}
-                                className="flex w-full items-center justify-between rounded border border-slate-200 px-3 py-2 text-left text-xs hover:bg-slate-50"
-                              >
-                                <span className="font-medium text-slate-800">{d.description}</span>
-                                <StatusBadge status={d.status} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                {/* Event history */}
-                <section className="rounded-lg border border-slate-200 bg-white p-4">
-                  <h2 className="text-sm font-semibold text-slate-900">Immutable Event History</h2>
-                  <ol className="mt-3 space-y-3 border-l-2 border-slate-200 pl-4">
-                    {selectedDetail.events.map((ev) => (
-                      <li key={ev.id} className="text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-slate-900">{ev.event_type.replace("_", " ")}</span>
-                          {ev.previous_status && ev.new_status && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
-                              {ev.previous_status} → {ev.new_status}
-                            </span>
-                          )}
-                          <span className="text-slate-400">{formatDate(ev.created_at)}</span>
-                        </div>
-                        {ev.notes && <p className="mt-0.5 text-slate-700">{ev.notes}</p>}
-                        {ev.evidence && (
-                          <p className="mt-0.5 font-medium text-emerald-700">Evidence: {ev.evidence}</p>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                </section>
-              </div>
-
-              <div className="space-y-5">
-                {/* Follow-up draft */}
-                <section className="rounded-lg border border-slate-200 bg-white p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold text-slate-900">Follow-up Draft</h2>
-                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
-                      Draft Only
-                    </span>
-                  </div>
-                  <p className="mt-2 text-xs font-medium text-slate-700">{selectedDetail.follow_up_draft.subject}</p>
-                  <p className="mt-1.5 rounded bg-slate-50 p-2.5 text-xs text-slate-800">
-                    {selectedDetail.follow_up_draft.message}
-                  </p>
-                  {selectedDetail.follow_up_draft.escalation_suggestion && (
-                    <p className="mt-2 text-[11px] text-amber-800">
-                      Escalation: {selectedDetail.follow_up_draft.escalation_suggestion}
+                  <h1 className="pt-1 text-xl font-bold tracking-tight text-slate-900">{selectedDetail.description}</h1>
+                  {selectedDetail.expected_evidence && (
+                    <p className="text-xs text-slate-500">
+                      Proof to collect: <strong className="text-slate-700">{selectedDetail.expected_evidence}</strong>
                     </p>
                   )}
-                  <p className="mt-2 text-[11px] text-slate-400">{selectedDetail.follow_up_draft.channel_note}</p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(selectedDetail.follow_up_draft.message);
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 1800);
-                      }}
-                      className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-                    >
-                      {copied ? "Copied!" : "Copy Draft"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={ttsBusy}
-                      onClick={() => void handleSpeak(selectedDetail.follow_up_draft.message)}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {ttsBusy ? "Speaking…" : "Speak (Bulbul)"}
-                    </button>
-                  </div>
-                </section>
+                </div>
+              </div>
 
-                {/* Record event / response */}
-                <form onSubmit={handleRecordEvent} className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-4">
-                  <h2 className="text-sm font-semibold text-slate-900">Record Update / Response</h2>
-                  <select
-                    value={eventType}
-                    onChange={(e) => setEventType(e.target.value as "note" | "evidence_recorded" | "reported_completed")}
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-                  >
-                    <option value="reported_completed">Reported as completed (unverified)</option>
-                    <option value="evidence_recorded">Log evidence</option>
-                    <option value="note">Supplier response / note</option>
-                  </select>
-                  <textarea
-                    rows={2}
-                    required
-                    value={eventNotes}
-                    onChange={(e) => setEventNotes(e.target.value)}
-                    placeholder="What did the party report?"
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-                  />
+              {/* Compact owner & due date editor */}
+              <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500">Who promised?</label>
                   <input
                     type="text"
-                    value={eventEvidence}
-                    onChange={(e) => setEventEvidence(e.target.value)}
-                    placeholder="Optional evidence ref (e.g. Challan #)"
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                    value={editOwner}
+                    onChange={(e) => setEditOwner(e.target.value)}
+                    placeholder="Supplier / Person"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none"
                   />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500">
+                    Due date {selectedDetail.deadline_text ? `("${selectedDetail.deadline_text}")` : ""}
+                  </label>
+                  <input
+                    type="date"
+                    value={editDeadlineDate}
+                    onChange={(e) => setEditDeadlineDate(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-end">
                   <button
-                    type="submit"
+                    type="button"
                     disabled={busy}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                    onClick={() => void handleSaveDetails()}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
                   >
-                    Log Event
+                    Save changes
                   </button>
-                </form>
+                </div>
+              </div>
 
-                {/* Explicit verification */}
-                <form onSubmit={handleVerify} className="space-y-2.5 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
-                  <h2 className="text-sm font-semibold text-slate-900">Verify Outcome</h2>
+              {selectedDetail.warnings.length > 0 && (
+                <div className="mt-4 space-y-1.5">
+                  {selectedDetail.warnings.slice(0, 2).map((w, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${
+                        w.severity === "high"
+                          ? "bg-rose-50 text-rose-800"
+                          : w.severity === "warning"
+                          ? "bg-amber-50 text-amber-900"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      <IconAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span><strong>{w.message}</strong></span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* WhatsApp-ready Follow-up Draft */}
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Reminder Message</h2>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                  Draft · Copy to send
+                </span>
+              </div>
+              <p className="mt-2.5 rounded-2xl bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-800">
+                {selectedDetail.follow_up_draft.message}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(selectedDetail.follow_up_draft.message);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <IconCopy className="h-3.5 w-3.5" />
+                  {copied ? "Copied!" : "Copy for WhatsApp"}
+                </button>
+                <button
+                  type="button"
+                  disabled={ttsBusy}
+                  onClick={() => void handleSpeak(selectedDetail.follow_up_draft.message)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <IconVolume className="h-3.5 w-3.5" />
+                  {ttsBusy ? "Playing…" : "Hear voice"}
+                </button>
+              </div>
+            </section>
+
+            {/* Tabbed Update / Verify Action Card */}
+            <section className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="grid grid-cols-2 border-b border-slate-100 bg-slate-50/60 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActionTab("verify")}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-semibold transition ${
+                    actionTab === "verify" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <IconShieldCheck className="h-4 w-4" />
+                  Verify with Proof
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActionTab("update")}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-semibold transition ${
+                    actionTab === "update" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <IconMessage className="h-4 w-4" />
+                  Log Update
+                </button>
+              </div>
+
+              {actionTab === "verify" ? (
+                <form onSubmit={handleVerify} className="space-y-3 p-5">
                   <select
                     value={verifyOutcome}
-                    onChange={(e) => setVerifyOutcome(e.target.value as "verified_completed" | "partially_fulfilled" | "disputed" | "missed")}
-                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    onChange={(e) =>
+                      setVerifyOutcome(
+                        e.target.value as "verified_completed" | "partially_fulfilled" | "disputed" | "missed"
+                      )
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5 text-sm font-medium"
                   >
-                    <option value="verified_completed">Verified Completed (evidence required)</option>
-                    <option value="partially_fulfilled">Partially Fulfilled (flags dispute)</option>
+                    <option value="verified_completed">Done & Verified (needs bill / photo ref)</option>
+                    <option value="partially_fulfilled">Partially Delivered (shortage / issue)</option>
                     <option value="disputed">Disputed</option>
-                    <option value="missed">Missed</option>
+                    <option value="missed">Missed Deadline</option>
                   </select>
                   <input
                     type="text"
                     value={verifyEvidence}
                     onChange={(e) => setVerifyEvidence(e.target.value)}
-                    placeholder="Evidence ref (GRN #, UTR, photo, email ID)"
-                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    placeholder="Proof reference (e.g. Bill #402, GRN #88, UTR, photo)"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
                   />
-                  <textarea
-                    rows={2}
+                  <input
+                    type="text"
                     value={verifyNotes}
                     onChange={(e) => setVerifyNotes(e.target.value)}
-                    placeholder="Verification notes (optional)"
-                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    placeholder="Short note (optional)"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                    className="w-full rounded-xl bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
                   >
-                    Record Verification
+                    Save Verification
                   </button>
                 </form>
-              </div>
-            </div>
+              ) : (
+                <form onSubmit={handleRecordEvent} className="space-y-3 p-5">
+                  <select
+                    value={eventType}
+                    onChange={(e) => setEventType(e.target.value as "note" | "evidence_recorded" | "reported_completed")}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5 text-sm font-medium"
+                  >
+                    <option value="reported_completed">They said it’s done (proof pending)</option>
+                    <option value="note">Supplier reply / call note</option>
+                    <option value="evidence_recorded">Add proof reference</option>
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={eventNotes}
+                    onChange={(e) => setEventNotes(e.target.value)}
+                    placeholder="What happened? (e.g. Truck left at 10 AM)"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                  />
+                  <input
+                    type="text"
+                    value={eventEvidence}
+                    onChange={(e) => setEventEvidence(e.target.value)}
+                    placeholder="Challan / receipt # (optional)"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    Save Update
+                  </button>
+                </form>
+              )}
+            </section>
+
+            {/* Linked Promises (only shown if present) */}
+            {(selectedDetail.dependency_details.length > 0 || selectedDetail.dependent_items.length > 0) && (
+              <section className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Linked Promises</h2>
+                {[...selectedDetail.dependency_details, ...selectedDetail.dependent_items].map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => void openDetail(d.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-left text-xs hover:bg-slate-100"
+                  >
+                    <span className="truncate font-medium text-slate-800">{d.description}</span>
+                    <StatusBadge status={d.status} />
+                  </button>
+                ))}
+              </section>
+            )}
+
+            {/* Collapsible Original Message */}
+            {selectedDetail.source_transcript && (
+              <section className="rounded-2xl border border-slate-200/80 bg-white">
+                <button
+                  type="button"
+                  onClick={() => setShowDetailSource((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-slate-700"
+                >
+                  <span>Original message</span>
+                  <IconChevronDown className={`h-4 w-4 text-slate-400 transition ${showDetailSource ? "rotate-180" : ""}`} />
+                </button>
+                {showDetailSource && (
+                  <p className="border-t border-slate-100 px-4 py-3 text-xs leading-relaxed text-slate-600">
+                    {selectedDetail.source_transcript}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {/* Activity Log */}
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Activity Log</h2>
+              <ol className="mt-3 space-y-3 border-l-2 border-slate-100 pl-4">
+                {selectedDetail.events.map((ev) => (
+                  <li key={ev.id} className="text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold capitalize text-slate-800">
+                        {ev.event_type.replace(/_/g, " ")}
+                      </span>
+                      <span className="text-slate-400">{formatDate(ev.created_at)}</span>
+                    </div>
+                    {ev.notes && <p className="mt-0.5 text-slate-600">{ev.notes}</p>}
+                    {ev.evidence && (
+                      <p className="mt-0.5 font-medium text-emerald-700">Proof: {ev.evidence}</p>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </section>
           </div>
         )}
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      >
+        <div className="grid grid-flow-col auto-cols-fr">
+          {primaryNav.map((item) => {
+            const active = isActive(item.id);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => go(item.id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition ${
+                  active ? "text-teal-700" : "text-slate-500"
+                }`}
+              >
+                <span className="relative">
+                  {item.icon}
+                  {typeof item.badge === "number" && (
+                    <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-teal-700 px-1 text-[9px] font-bold text-white">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

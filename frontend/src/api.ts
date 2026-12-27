@@ -92,6 +92,9 @@ export interface Commitment {
   missing_information: string[];
   is_overdue: boolean;
   is_due_soon: boolean;
+  needs_clarification: boolean;
+  missing_fields: string[];
+  unconfirmed_age_hours: number | null;
   warnings: WarningItem[];
   created_at: string;
   updated_at: string;
@@ -111,6 +114,7 @@ export interface DashboardSummary {
   due_soon_count: number;
   overdue_count: number;
   awaiting_verification_count: number;
+  needs_clarification_count: number;
   verified_completed_count: number;
   disputed_count: number;
   cancelled_count: number;
@@ -286,6 +290,29 @@ export function todayLocalDate(): string {
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+export function quickDateOptions(): Array<{ label: string; value: string }> {
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const addDays = (n: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + n);
+    return fmt(dt);
+  };
+  const nextMonday = () => {
+    const dt = new Date();
+    const day = dt.getDay(); // 0=Sun..6=Sat
+    const diff = day === 0 ? 1 : 8 - day;
+    dt.setDate(dt.getDate() + diff);
+    return fmt(dt);
+  };
+  return [
+    { label: "Today", value: addDays(0) },
+    { label: "Tomorrow", value: addDays(1) },
+    { label: "+3 days", value: addDays(3) },
+    { label: "Next Mon", value: nextMonday() },
+  ];
 }
 
 export function toDateInputValue(iso: string | null): string {

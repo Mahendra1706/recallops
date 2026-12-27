@@ -4,6 +4,7 @@ import {
   formatDate,
   formatShortDate,
   playBase64Wav,
+  quickDateOptions,
   todayLocalDate,
   toDateInputValue,
   type Commitment,
@@ -55,11 +56,19 @@ const SAMPLE_LABELS: Record<string, { label: string; hint: string }> = {
 const STATUS_FILTERS: Array<{ id: string; label: string }> = [
   { id: "all", label: "All" },
   { id: "overdue", label: "Overdue" },
+  { id: "needs_clarification", label: "Needs Details" },
   { id: "promised", label: "Pending" },
   { id: "reported_completed", label: "Waiting Proof" },
   { id: "verified_completed", label: "Verified" },
   { id: "disputed", label: "Disputed" },
 ];
+
+function missingLabel(fields: string[]): string {
+  if (fields.includes("owner") && fields.includes("due date")) return "Needs owner & date";
+  if (fields.includes("due date")) return "Needs date";
+  if (fields.includes("owner")) return "Needs owner";
+  return "Needs details";
+}
 
 function ownerInitials(name: string | null): string {
   if (!name || !name.trim()) return "?";
@@ -651,6 +660,32 @@ export default function App() {
               </button>
             </div>
 
+            {/* Unconfirmed promise guard banner — never let undated/unowned items hide */}
+            {dashboard && dashboard.needs_clarification_count > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("needs_clarification");
+                  go("commitments");
+                }}
+                className="flex w-full items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs text-amber-900 transition hover:bg-amber-100/70"
+              >
+                <span className="flex items-center gap-2">
+                  <IconAlert className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    <strong>
+                      {dashboard.needs_clarification_count}{" "}
+                      {dashboard.needs_clarification_count === 1 ? "promise is" : "promises are"} missing a date or owner.
+                    </strong>{" "}
+                    Confirm so they don't slip.
+                  </span>
+                </span>
+                <span className="shrink-0 font-semibold text-amber-900 underline underline-offset-2">
+                  Review
+                </span>
+              </button>
+            )}
+
             {/* Needs Attention List */}
             <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
               <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5 sm:px-5">
@@ -694,11 +729,17 @@ export default function App() {
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-semibold text-slate-900">{item.description}</p>
-                            <p className="mt-0.5 truncate text-xs text-slate-500">
-                              {item.responsible_party?.replace(/\(demo\)/i, "").trim() || "Owner needed"} ·{" "}
+                            <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500">
+                              <span className="truncate">{item.responsible_party?.replace(/\(demo\)/i, "").trim() || "Owner needed"}</span>
+                              <span>·</span>
                               <span className={item.is_overdue ? "font-medium text-rose-600" : dl.unconfirmed ? "text-amber-700" : ""}>
                                 {dl.text}
                               </span>
+                              {item.needs_clarification && (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  {missingLabel(item.missing_fields)}
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
@@ -1118,11 +1159,27 @@ export default function App() {
                                 })
                               }
                               className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm focus:border-teal-600 focus:outline-none ${
-                                !c.deadline_iso && c.deadline_text
+                                !c.deadline_iso
                                   ? "border-amber-300 bg-amber-50/40"
                                   : "border-slate-200 bg-slate-50/50"
                               }`}
                             />
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {quickDateOptions().map((opt) => (
+                                <button
+                                  key={opt.label}
+                                  type="button"
+                                  onClick={() => updateCandidate(c.localId, { deadline_iso: opt.value })}
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                                    toDateInputValue(c.deadline_iso) === opt.value
+                                      ? "bg-teal-700 text-white"
+                                      : "bg-slate-100 text-slate-600 hover:bg-teal-50 hover:text-teal-800"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         </div>
 
@@ -1194,7 +1251,13 @@ export default function App() {
             {/* Sticky Bottom Save Bar (easy thumb tap on mobile!) */}
             {candidates.length > 0 && (
               <div className="fixed bottom-16 left-0 right-0 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-md md:bottom-0">
-                <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+                <div className="mx-auto max-w-2xl">
+                  {candidates.some((c) => !c.deadline_iso || !c.responsible_party) && (
+                    <p className="mb-2 text-center text-[11px] text-amber-800">
+                      Missing date/owner will stay flagged under <strong>Needs Details</strong> — never guessed.
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
                     onClick={() => go("capture")}
@@ -1210,6 +1273,7 @@ export default function App() {
                   >
                     {busy ? "Saving…" : `Save ${candidates.length} ${candidates.length === 1 ? "Promise" : "Promises"}`}
                   </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1316,6 +1380,11 @@ export default function App() {
                           <span className={item.is_overdue ? "font-semibold text-rose-600" : dl.unconfirmed ? "text-amber-700" : ""}>
                             {dl.text}
                           </span>
+                          {item.needs_clarification && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {missingLabel(item.missing_fields)}
+                            </span>
+                          )}
                           {item.organization_id === "DEMO_DATA" && (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Sample</span>
                           )}
@@ -1346,8 +1415,13 @@ export default function App() {
                             className="cursor-pointer transition hover:bg-slate-50/80"
                           >
                             <td className="px-5 py-4">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-semibold text-slate-900">{item.description}</span>
+                                {item.needs_clarification && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    {missingLabel(item.missing_fields)}
+                                  </span>
+                                )}
                                 {item.organization_id === "DEMO_DATA" && (
                                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Sample</span>
                                 )}
@@ -1404,51 +1478,76 @@ export default function App() {
               </div>
 
               {/* Compact owner & due date editor */}
-              <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500">Who promised?</label>
-                  <input
-                    type="text"
-                    value={editOwner}
-                    onChange={(e) => setEditOwner(e.target.value)}
-                    placeholder="Supplier / Person"
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none"
-                  />
+              <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500">Who promised?</label>
+                    <input
+                      type="text"
+                      value={editOwner}
+                      onChange={(e) => setEditOwner(e.target.value)}
+                      placeholder="Supplier / Person"
+                      className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none ${
+                        !editOwner.trim() ? "border-amber-300 bg-amber-50/40" : "border-slate-200 bg-slate-50/60"
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500">
+                      Due date {selectedDetail.deadline_text ? `("${selectedDetail.deadline_text}")` : ""}
+                    </label>
+                    <input
+                      type="date"
+                      value={editDeadlineDate}
+                      onChange={(e) => setEditDeadlineDate(e.target.value)}
+                      className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none ${
+                        !editDeadlineDate ? "border-amber-300 bg-amber-50/40" : "border-slate-200 bg-slate-50/60"
+                      }`}
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSaveDetails()}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-semibold transition disabled:opacity-60 ${
+                        detailsSaved
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                      }`}
+                    >
+                      {detailsSaved ? (
+                        <>
+                          <IconCheck className="h-4 w-4" />
+                          Saved
+                        </>
+                      ) : busy ? (
+                        "Saving…"
+                      ) : (
+                        "Save changes"
+                      )}
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500">
-                    Due date {selectedDetail.deadline_text ? `("${selectedDetail.deadline_text}")` : ""}
-                  </label>
-                  <input
-                    type="date"
-                    value={editDeadlineDate}
-                    onChange={(e) => setEditDeadlineDate(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSaveDetails()}
-                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-semibold transition disabled:opacity-60 ${
-                      detailsSaved
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                        : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-                    }`}
-                  >
-                    {detailsSaved ? (
-                      <>
-                        <IconCheck className="h-4 w-4" />
-                        Saved
-                      </>
-                    ) : busy ? (
-                      "Saving…"
-                    ) : (
-                      "Save changes"
-                    )}
-                  </button>
-                </div>
+                {selectedDetail.status !== "verified_completed" && selectedDetail.status !== "cancelled" && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">Quick date:</span>
+                    {quickDateOptions().map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => setEditDeadlineDate(opt.value)}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                          editDeadlineDate === opt.value
+                            ? "bg-teal-700 text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-teal-50 hover:text-teal-800"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {selectedDetail.warnings.length > 0 && (
@@ -1511,6 +1610,33 @@ export default function App() {
                 >
                   <IconVolume className="h-3.5 w-3.5" />
                   {ttsBusy ? "Playing…" : "Hear voice"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      await api.addEvent(selectedDetail.id, {
+                        event_type: "follow_up_drafted",
+                        notes: selectedDetail.needs_clarification
+                          ? `Sent reminder asking to confirm ${selectedDetail.missing_fields.join(" & ")}.`
+                          : "Sent follow-up reminder message.",
+                      });
+                      const updated = await api.getCommitment(selectedDetail.id);
+                      setSelectedDetail(updated);
+                      flash("Logged reminder in Activity Log.");
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not log reminder.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <IconCheck className="h-3.5 w-3.5" />
+                  Mark reminder sent
                 </button>
               </div>
             </section>

@@ -5,7 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database import get_db, init_db
+from app.database import SessionLocal, get_db, init_db
 from app.models import Commitment, CommitmentEvent, utc_now
 from app.schemas import (
     CommitmentBatchCreate,
@@ -23,7 +23,7 @@ from app.schemas import (
     VerifyRequest,
 )
 from app.seed import DEMO_ORG_ID, SAMPLE_CONVERSATIONS, clear_demo_data, seed_demo_data
-from app.services.date_resolver import is_unresolvable_phrase, resolve_target_date
+from app.services.date_resolver import get_tz, is_unresolvable_phrase, resolve_target_date
 from app.services.intelligence import (
     build_warnings,
     compute_effective_status,
@@ -49,9 +49,60 @@ settings = get_settings()
 MAX_AUDIO_BYTES = 15 * 1024 * 1024  # 15 MB safety cap
 
 
+def backfill_resolvable_deadlines(db: Session, tz_name: str = "Asia/Kolkata") -> int:
+    """Resolve null deadlines on older saved records using each record's created_at date.
+
+    Never touches DEMO_DATA, terminal records, vague phrases, or conditional phrases.
+    """
+    rows = (
+        db.query(Commitment)
+        .filter(Commitment.deadline.is_(None))
+        .filter(Commitment.deadline_text.isnot(None))
+        .filter(Commitment.status.notin_(["verified_completed", "cancelled", "disputed"]))
+        .all()
+    )
+    tz = get_tz(tz_name)
+    now = utc_now()
+    updated = 0
+    for row in rows:
+        if row.organization_id == DEMO_ORG_ID:
+            continue
+        if is_unresolvable_phrase(row.deadline_text):
+            continue
+        created = ensure_utc(row.created_at)
+        if created is None:
+            continue
+        ref_date = created.astimezone(tz).date().isoformat()
+        resolved = resolve_target_date(row.deadline_text, ref_date, tz_name)
+        parsed = parse_iso_deadline(resolved)
+        if parsed is None:
+            continue
+        row.deadline = parsed
+        row.updated_at = now
+        row.missing_information = [
+            m
+            for m in (row.missing_information or [])
+            if not any(k in m.lower() for k in ("date", "deadline", "reference date", "calendar"))
+        ]
+        db.add(
+            CommitmentEvent(
+                commitment_id=row.id,
+                event_type="updated",
+                notes=f"Auto-resolved target date from '{row.deadline_text}' (recorded {ref_date}).",
+                created_at=now,
+            )
+        )
+        updated += 1
+    if updated:
+        db.commit()
+    return updated
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    with SessionLocal() as db:
+        backfill_resolvable_deadlines(db)
     yield
 
 

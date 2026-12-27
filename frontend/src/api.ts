@@ -156,21 +156,23 @@ export const api = {
   dashboard: () => request<DashboardSummary>("/api/dashboard"),
   seedDemo: () => request<{ inserted: number; message: string }>("/api/demo/seed", { method: "POST" }),
   clearDemo: () => request<{ deleted: number }>("/api/demo/clear", { method: "DELETE" }),
-  extractText: (transcript: string, referenceDate?: string) =>
+  extractText: (transcript: string, referenceDate?: string, senderName?: string) =>
     request<ConversationExtractionResponse>("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         transcript,
         source_type: "text",
+        sender_name: senderName?.trim() || null,
         reference_date: referenceDate || null,
       }),
     }),
-  extractAudio: (file: File, mode: string, languageCode: string, referenceDate?: string) => {
+  extractAudio: (file: File, mode: string, languageCode: string, referenceDate?: string, senderName?: string) => {
     const form = new FormData();
     form.append("file", file);
     form.append("mode", mode);
     form.append("language_code", languageCode);
+    if (senderName?.trim()) form.append("sender_name", senderName.trim());
     if (referenceDate) form.append("reference_date", referenceDate);
     return request<ConversationExtractionResponse>("/api/conversations/audio", {
       method: "POST",

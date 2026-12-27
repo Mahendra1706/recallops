@@ -33,6 +33,7 @@ import {
   IconShieldCheck,
   IconSparkle,
   IconTrash,
+  IconUser,
   IconVolume,
 } from "./components/Icons";
 
@@ -80,6 +81,7 @@ export default function App() {
 
   // Capture state — default reference date is TODAY (local) so user gets real dates out of the box
   const [captureMode, setCaptureMode] = useState<"text" | "audio">("text");
+  const [senderName, setSenderName] = useState("");
   const [transcript, setTranscript] = useState("");
   const [referenceDate, setReferenceDate] = useState<string>(() => todayLocalDate());
   const [audioFile, setAudioFile] = useState<File | null>(null);
@@ -192,10 +194,10 @@ export default function App() {
       let resp: ConversationExtractionResponse;
       if (captureMode === "audio") {
         if (!audioFile) throw new Error("Please select an audio recording first (up to 30 seconds).");
-        resp = await api.extractAudio(audioFile, sttMode, sttLang, refValue);
+        resp = await api.extractAudio(audioFile, sttMode, sttLang, refValue, senderName);
       } else {
         if (!transcript.trim()) throw new Error("Please paste a call note or WhatsApp message first.");
-        resp = await api.extractText(transcript, refValue);
+        resp = await api.extractText(transcript, refValue, senderName);
       }
       setExtractionResp(resp);
       setCandidates(
@@ -281,6 +283,7 @@ export default function App() {
       );
       setExtractionResp(null);
       setCandidates([]);
+      setSenderName("");
       setTranscript("");
       setAudioFile(null);
       setReferenceDate(todayLocalDate());
@@ -769,6 +772,27 @@ export default function App() {
               onSubmit={handleExtract}
               className="space-y-5 rounded-3xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-6"
             >
+              {/* Separate Sender field BEFORE pasting text or uploading voice note */}
+              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+                <label htmlFor="sender-name" className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-teal-700 ring-1 ring-slate-200/80">
+                    <IconUser className="h-4 w-4" />
+                  </span>
+                  Who sent this note or voice note?
+                </label>
+                <input
+                  id="sender-name"
+                  type="text"
+                  value={senderName}
+                  onChange={(e) => setSenderName(e.target.value)}
+                  placeholder="e.g. Sharma Traders, Rajesh (Supplier), Accounts Team"
+                  className="mt-2.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/15"
+                />
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Optional, but helps automatically assign promises made by “I” or “we”.
+                </p>
+              </div>
+
               {captureMode === "text" ? (
                 <>
                   <div>

@@ -76,6 +76,39 @@ def is_due_soon(
     return ref <= dl <= ref + timedelta(hours=window_hours)
 
 
+def get_missing_fields(
+    stored_status: str,
+    responsible_party: str | None,
+    deadline: datetime | None,
+) -> list[str]:
+    """Return missing accountability fields for open commitments."""
+    if stored_status in TERMINAL_STATUSES or stored_status == "disputed":
+        return []
+    missing: list[str] = []
+    if not (responsible_party and responsible_party.strip()):
+        missing.append("owner")
+    if deadline is None:
+        missing.append("due date")
+    return missing
+
+
+def unconfirmed_age_hours(
+    created_at: datetime | None,
+    now: datetime | None = None,
+) -> int:
+    ref = ensure_utc(now) or utc_now()
+    created = ensure_utc(created_at) or ref
+    return max(0, int((ref - created).total_seconds() // 3600))
+
+
+def _format_age(hours: int) -> str:
+    if hours >= 48:
+        return f"{hours // 24}d"
+    if hours >= 24:
+        return f"1d {hours % 24}h" if hours % 24 else "1d"
+    return f"{max(hours, 1)}h"
+
+
 def build_warnings(
     commitment: Commitment,
     all_commitments: dict[str, Commitment],
@@ -85,6 +118,7 @@ def build_warnings(
     ref = ensure_utc(now) or utc_now()
     dl = ensure_utc(commitment.deadline)
     effective = compute_effective_status(commitment.status, dl, ref)
+    age_h = unconfirmed_age_hours(commitment.created_at, ref)
     warnings: list[WarningItem] = []
 
     if effective == "overdue" and dl is not None:
@@ -109,33 +143,42 @@ def build_warnings(
             )
         )
 
-    if not commitment.responsible_party:
+    if not commitment.responsible_party and effective not in TERMINAL_STATUSES:
         warnings.append(
             WarningItem(
                 code="missing_owner",
                 severity="warning",
-                message="No responsible party recorded.",
+                message="No responsible party recorded — assign who owns this.",
                 evidence="Responsible party is null; assign an owner before following up.",
             )
         )
 
-    if dl is None and effective not in TERMINAL_STATUSES:
+    if dl is None and effective not in TERMINAL_STATUSES and effective != "disputed":
+        stale = age_h >= 24
         if commitment.deadline_text:
             warnings.append(
                 WarningItem(
                     code="ambiguous_deadline",
-                    severity="info",
-                    message=f"Deadline phrase '{commitment.deadline_text}' is unconfirmed.",
-                    evidence="RecallOps does not auto-convert ambiguous dates without confirmation.",
+                    severity="warning" if stale else "info",
+                    message=(
+                        f"'{commitment.deadline_text}' unconfirmed for {_format_age(age_h)} — confirm exact date."
+                        if stale
+                        else f"Date phrase '{commitment.deadline_text}' needs a confirmed calendar date."
+                    ),
+                    evidence="RecallOps never guesses dates — confirm with the sender so overdue tracking works.",
                 )
             )
         else:
             warnings.append(
                 WarningItem(
                     code="missing_deadline",
-                    severity="info",
-                    message="No deadline recorded.",
-                    evidence="Overdue detection is inactive until a confirmed deadline is set.",
+                    severity="warning" if stale else "info",
+                    message=(
+                        f"No due date for {_format_age(age_h)} — chase sender before this slips."
+                        if stale
+                        else "No due date recorded — ask sender to confirm when."
+                    ),
+                    evidence="Overdue alerts stay inactive until a confirmed calendar date is set.",
                 )
             )
 
@@ -226,17 +269,40 @@ def draft_follow_up(
             f"Please confirm everything is on track and share {evidence_hint} once done."
         )
         escalation = None
+    elif effective == "promised" and (dl is None or not commitment.responsible_party):
+        missing = get_missing_fields(commitment.status, commitment.responsible_party, dl)
+        age_h = unconfirmed_age_hours(commitment.created_at, ref)
+        if "owner" in missing and "due date" in missing:
+            subject = f"Confirm Owner & Date: {commitment.description}"
+            message = (
+                f"Quick check on \"{commitment.description}\" — could you please confirm "
+                "who is handling this and the exact delivery/completion date so we can plan properly?"
+            )
+        elif "due date" in missing:
+            subject = f"Confirm Date: {commitment.description}"
+            phrase_note = f" (noted as \"{commitment.deadline_text}\")" if commitment.deadline_text else ""
+            message = (
+                f"Hi {party}, checking on \"{commitment.description}\"{phrase_note}. "
+                "Could you please confirm the exact date so we can plan on our end?"
+            )
+        else:
+            subject = f"Confirm Owner: {commitment.description}"
+            message = (
+                f"Checking on \"{commitment.description}\" (due {deadline_ref}). "
+                "Could you confirm who is responsible for completing this?"
+            )
+        escalation = (
+            f"Waiting {_format_age(age_h)} for confirmed details — call or follow up so this doesn't slip."
+            if age_h >= 24
+            else "Confirm an exact date & owner so overdue alerts can protect this commitment."
+        )
     else:
         subject = f"Status Check: {commitment.description}"
         message = (
             f"Hi {party}, following up on \"{commitment.description}\" (target: {deadline_ref}). "
             f"Please confirm the schedule and let us know if anything is blocking delivery."
         )
-        escalation = (
-            "Confirm an exact calendar deadline so RecallOps can track overdue alerts."
-            if dl is None
-            else None
-        )
+        escalation = None
 
     # Check if blocked by another commitment
     for dep_id in commitment.dependencies or []:

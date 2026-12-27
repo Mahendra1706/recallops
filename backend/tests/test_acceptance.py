@@ -246,3 +246,44 @@ def test_sender_name_forwarded_to_extractor(client, monkeypatch):
     assert res.status_code == 200
     assert captured["sender_name"] == "Sharma Traders"
 
+
+def test_undated_promise_surfaces_in_needs_details_and_chase_draft(client):
+    tc, session_cls = client
+    stale_created = datetime.now(timezone.utc) - timedelta(hours=36)
+    with session_cls() as db:
+        row = Commitment(
+            description="Deliver 200 bearings",
+            responsible_party="Kiran Traders",
+            deadline=None,
+            deadline_text="next week",
+            status="promised",
+            created_at=stale_created,
+            updated_at=stale_created,
+        )
+        db.add(row)
+        db.commit()
+        cid = row.id
+
+    dash = tc.get("/api/dashboard").json()
+    assert dash["needs_clarification_count"] == 1
+    assert dash["overdue_count"] == 0
+    assert any(item["id"] == cid for item in dash["attention_items"])
+
+    filtered = tc.get("/api/commitments?status=needs_clarification").json()
+    assert len(filtered) == 1
+    assert filtered[0]["needs_clarification"] is True
+    assert filtered[0]["missing_fields"] == ["due date"]
+    assert filtered[0]["status"] == "promised"  # never falsely overdue
+
+    detail = tc.get(f"/api/commitments/{cid}").json()
+    assert "Confirm Date" in detail["follow_up_draft"]["subject"]
+    assert "exact date" in detail["follow_up_draft"]["message"].lower()
+    assert any(w["code"] == "ambiguous_deadline" and w["severity"] == "warning" for w in detail["warnings"])
+
+    # Confirming the date removes it from needs_clarification
+    future_date = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%d")
+    updated = tc.patch(f"/api/commitments/{cid}", json={"deadline_iso": future_date}).json()
+    assert updated["needs_clarification"] is False
+    assert updated["missing_fields"] == []
+
+

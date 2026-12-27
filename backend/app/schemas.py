@@ -187,6 +187,9 @@ class CommitmentOut(BaseModel):
     missing_information: list[str]
     is_overdue: bool
     is_due_soon: bool
+    needs_clarification: bool = False
+    missing_fields: list[str] = Field(default_factory=list)
+    unconfirmed_age_hours: int | None = None
     warnings: list[WarningItem]
     created_at: datetime
     updated_at: datetime
@@ -213,6 +216,7 @@ class DashboardSummaryOut(BaseModel):
     due_soon_count: int
     overdue_count: int
     awaiting_verification_count: int
+    needs_clarification_count: int = 0
     verified_completed_count: int
     disputed_count: int
     cancelled_count: int

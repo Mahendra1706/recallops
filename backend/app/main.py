@@ -28,8 +28,10 @@ from app.services.intelligence import (
     compute_effective_status,
     draft_follow_up,
     ensure_utc,
+    get_missing_fields,
     is_due_soon,
     parse_iso_deadline,
+    unconfirmed_age_hours,
 )
 from app.services.sarvam_service import (
     EXTRACTION_MODEL,
@@ -76,6 +78,8 @@ def _serialize_commitment(
     ref = now or utc_now()
     effective = compute_effective_status(commitment.status, commitment.deadline, ref)
     dl = ensure_utc(commitment.deadline)
+    missing = get_missing_fields(commitment.status, commitment.responsible_party, dl)
+    needs_clar = bool(missing)
     return CommitmentOut(
         id=commitment.id,
         description=commitment.description,
@@ -96,6 +100,9 @@ def _serialize_commitment(
         missing_information=list(commitment.missing_information or []),
         is_overdue=(effective == "overdue"),
         is_due_soon=is_due_soon(commitment.status, dl, ref),
+        needs_clarification=needs_clar,
+        missing_fields=missing,
+        unconfirmed_age_hours=unconfirmed_age_hours(commitment.created_at, ref) if needs_clar else None,
         warnings=build_warnings(commitment, all_map, ref),
         created_at=ensure_utc(commitment.created_at) or ref,
         updated_at=ensure_utc(commitment.updated_at) or ref,
@@ -264,6 +271,10 @@ def get_dashboard(db: Session = Depends(get_db)) -> DashboardSummaryOut:
     due_soon_items = [c for c in serialized if c.is_due_soon and not c.is_overdue]
     awaiting_items = [c for c in serialized if c.status == "reported_completed"]
     disputed_items = [c for c in serialized if c.status == "disputed"]
+    clarification_items = sorted(
+        [c for c in serialized if c.needs_clarification],
+        key=lambda c: c.created_at,
+    )
     completed_items = sorted(
         [c for c in serialized if c.status == "verified_completed"],
         key=lambda c: c.completed_at or c.updated_at,
@@ -272,7 +283,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> DashboardSummaryOut:
 
     priority_ids: set[str] = set()
     attention: list[CommitmentOut] = []
-    for bucket in (overdue_items, disputed_items, awaiting_items, due_soon_items):
+    for bucket in (overdue_items, disputed_items, awaiting_items, due_soon_items, clarification_items):
         for item in bucket:
             if item.id not in priority_ids:
                 priority_ids.add(item.id)
@@ -284,11 +295,12 @@ def get_dashboard(db: Session = Depends(get_db)) -> DashboardSummaryOut:
         due_soon_count=len(due_soon_items),
         overdue_count=len(overdue_items),
         awaiting_verification_count=len(awaiting_items),
+        needs_clarification_count=len(clarification_items),
         verified_completed_count=len(completed_items),
         disputed_count=len(disputed_items),
         cancelled_count=sum(1 for c in serialized if c.status == "cancelled"),
         recent_completed=completed_items[:5],
-        attention_items=attention[:8],
+        attention_items=attention[:10],
         demo_data_present=any(c.organization_id == DEMO_ORG_ID for c in serialized),
     )
 
@@ -317,7 +329,10 @@ def list_commitments(
             or (c.source_transcript and needle in c.source_transcript.lower())
         ]
     if status and status != "all":
-        results = [c for c in results if c.status == status]
+        if status == "needs_clarification":
+            results = [c for c in results if c.needs_clarification]
+        else:
+            results = [c for c in results if c.status == status]
     if responsible_party and responsible_party.strip():
         needle = responsible_party.strip().lower()
         results = [c for c in results if c.responsible_party and needle in c.responsible_party.lower()]

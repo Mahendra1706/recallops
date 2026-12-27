@@ -80,6 +80,16 @@ cd /home/nexus/recallops/frontend && npm run build
 4. Click **Load Demo Data** on Overview (labeled `[DEMO DATA]`) to show overdue, blocked dependency, disputed Hinglish delivery, and unverified completion claim states.
 5. Open the overdue commitment, play **Speak (Bulbul)** or **Copy Draft** (labeled `DRAFT ONLY`), log a supplier response (**Reported as completed** — still flagged unverified!), then enter an evidence reference (`GRN-1092`) and **Record Verification**.
 
+## Deploy on Render (Single Service)
+This repository includes a [render.yaml](render.yaml) Blueprint that builds the React/Vite frontend and serves it directly from FastAPI on a single URL (no CORS setup needed).
+
+1. Go to [render.com](https://render.com) → **New +** → **Blueprint** (or **Web Service** connected to your GitHub repo).
+2. Select the `recallops` repository — Render automatically reads `render.yaml`.
+3. When prompted, paste your `SARVAM_API_KEY` environment variable (stored server-side only; never committed).
+4. Click **Apply / Deploy** and wait ~2–3 minutes. Health check hits `/api/health`.
+
+*Note:* Render's free tier filesystem resets on restarts/redeploys, so SQLite data is ephemeral unless you attach a Render Persistent Disk or set `DATABASE_URL` to a managed Postgres database. Use **Try sample data** on the Home screen anytime for instant demos.
+
 ## Known Limitations
 - Saaras REST sync transcription supports clips up to 30 seconds (longer calls would need batch/streaming API).
 - External email/WhatsApp sending is intentionally not automated; drafts are copyable for human approval.

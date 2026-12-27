@@ -20,6 +20,7 @@ import {
   IconArrowLeft,
   IconBrand,
   IconCalendar,
+  IconCheck,
   IconCheckSquare,
   IconChevronDown,
   IconChevronRight,
@@ -35,6 +36,7 @@ import {
   IconTrash,
   IconUser,
   IconVolume,
+  IconX,
 } from "./components/Icons";
 
 type View = "overview" | "capture" | "review" | "commitments" | "detail";
@@ -115,6 +117,8 @@ export default function App() {
   // Feedback
   const [busy, setBusy] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
+  const [detailsSaved, setDetailsSaved] = useState(false);
+  const [verifyInlineErr, setVerifyInlineErr] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -124,7 +128,7 @@ export default function App() {
     setError(null);
     window.setTimeout(() => {
       setNotice((curr) => (curr === msg ? null : curr));
-    }, 5000);
+    }, 4500);
   };
 
   const loadOverview = useCallback(async () => {
@@ -171,6 +175,8 @@ export default function App() {
       setEditOwner(detail.responsible_party ?? "");
       setVerifyEvidence("");
       setVerifyNotes("");
+      setVerifyInlineErr(null);
+      setDetailsSaved(false);
       setEventNotes("");
       setEventEvidence("");
       setShowDetailSource(false);
@@ -366,6 +372,13 @@ export default function App() {
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDetail) return;
+    setVerifyInlineErr(null);
+    if (verifyOutcome === "verified_completed" && !verifyEvidence.trim()) {
+      const msg = "Please enter a proof reference (bill, receipt, or UTR #) to mark as Verified.";
+      setVerifyInlineErr(msg);
+      setError(msg);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -377,6 +390,7 @@ export default function App() {
       setSelectedDetail(updated);
       setVerifyEvidence("");
       setVerifyNotes("");
+      setVerifyInlineErr(null);
       void loadOverview();
       flash(
         verifyOutcome === "verified_completed"
@@ -384,7 +398,9 @@ export default function App() {
           : `Saved outcome: ${verifyOutcome.replace("_", " ")}.`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save verification.");
+      const msg = err instanceof Error ? err.message : "Could not save verification.";
+      setVerifyInlineErr(msg);
+      setError(msg);
     } finally {
       setBusy(false);
     }
@@ -401,6 +417,8 @@ export default function App() {
         clear_deadline: !editDeadlineDate && Boolean(selectedDetail.deadline),
       });
       setSelectedDetail(updated);
+      setDetailsSaved(true);
+      window.setTimeout(() => setDetailsSaved(false), 2500);
       void loadOverview();
       flash("Saved owner & due date.");
     } catch (err) {
@@ -478,50 +496,13 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Live status chip */}
-          <div className="flex items-center gap-2">
-            {health && (
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 ring-inset ${
-                  health.sarvam_configured
-                    ? "bg-emerald-50 text-emerald-700 ring-emerald-200/80"
-                    : "bg-amber-50 text-amber-800 ring-amber-200/80"
-                }`}
-                title={`AI: ${health.models.extraction} · Voice: ${health.models.stt}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${health.sarvam_configured ? "bg-emerald-500" : "bg-amber-500"}`} />
-                {health.sarvam_configured ? "AI Ready" : "Key Missing"}
-              </span>
-            )}
-          </div>
+          {/* Keep header right clean — empty spacer balances brand on desktop */}
+          <div className="hidden w-9 md:block" aria-hidden="true" />
         </div>
       </header>
 
       {/* Main Content */}
       <main className="mx-auto max-w-5xl px-4 py-5 sm:px-6 sm:py-7">
-        {/* Toasts */}
-        {error && (
-          <div
-            role="alert"
-            className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-sm"
-          >
-            <div className="flex items-start gap-2.5">
-              <IconAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-              <span>{error}</span>
-            </div>
-            <button type="button" onClick={() => setError(null)} className="shrink-0 text-xs font-semibold text-rose-700 hover:underline">
-              Close
-            </button>
-          </div>
-        )}
-        {notice && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900 shadow-sm">
-            <span className="font-medium">{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} className="shrink-0 text-xs font-semibold text-teal-800 hover:underline">
-              OK
-            </button>
-          </div>
-        )}
 
         {/* ==================== HOME / OVERVIEW ==================== */}
         {view === "overview" && (
@@ -648,7 +629,7 @@ export default function App() {
                 <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
                   {dashboard?.awaiting_verification_count ?? 0}
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">Check bill / photo</p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Check bill / receipt #</p>
               </button>
 
               <button
@@ -847,7 +828,9 @@ export default function App() {
                       {audioFile ? audioFile.name : "Tap to choose voice note"}
                     </span>
                     <span className="mt-1 text-xs text-slate-500">
-                      WhatsApp audio, MP3, WAV, M4A · up to 30 seconds
+                      {audioFile
+                        ? `${Math.max(1, Math.round(audioFile.size / 1024))} KB · Tap to change`
+                        : "WhatsApp audio, MP3, WAV, M4A · up to 30 seconds"}
                     </span>
                     <input
                       id="audio-file"
@@ -857,6 +840,18 @@ export default function App() {
                       className="sr-only"
                     />
                   </label>
+                  {audioFile && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setAudioFile(null)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:underline"
+                      >
+                        <IconX className="h-3.5 w-3.5" />
+                        Remove audio
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -1167,7 +1162,7 @@ export default function App() {
                             <input
                               type="text"
                               value={c.expected_evidence ?? ""}
-                              placeholder="e.g. Bill, GRN, Photo, UTR"
+                              placeholder="e.g. Bill #, GRN #, UTR #"
                               onChange={(e) => updateCandidate(c.localId, { expected_evidence: e.target.value || null })}
                               className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
                             />
@@ -1284,6 +1279,19 @@ export default function App() {
               <div className="rounded-2xl border border-slate-200/80 bg-white p-10 text-center">
                 <p className="text-sm font-medium text-slate-700">No matching promises</p>
                 <p className="mt-1 text-xs text-slate-500">Try clearing filters or add a new call note.</p>
+                {(searchQ || statusFilter !== "all" || sourceFilter !== "all") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQ("");
+                      setStatusFilter("all");
+                      setSourceFilter("all");
+                    }}
+                    className="mt-3 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Clear filters
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -1423,9 +1431,22 @@ export default function App() {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleSaveDetails()}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-semibold transition disabled:opacity-60 ${
+                      detailsSaved
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                    }`}
                   >
-                    Save changes
+                    {detailsSaved ? (
+                      <>
+                        <IconCheck className="h-4 w-4" />
+                        Saved
+                      </>
+                    ) : busy ? (
+                      "Saving…"
+                    ) : (
+                      "Save changes"
+                    )}
                   </button>
                 </div>
               </div>
@@ -1466,9 +1487,16 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(selectedDetail.follow_up_draft.message);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
+                    void navigator.clipboard
+                      .writeText(selectedDetail.follow_up_draft.message)
+                      .then(() => {
+                        setCopied(true);
+                        flash("Copied reminder message.");
+                        setTimeout(() => setCopied(false), 2000);
+                      })
+                      .catch(() => {
+                        setError("Could not copy automatically. Please select and copy the text.");
+                      });
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                 >
@@ -1514,40 +1542,76 @@ export default function App() {
 
               {actionTab === "verify" ? (
                 <form onSubmit={handleVerify} className="space-y-3 p-5">
+                  {selectedDetail.status === "verified_completed" && (
+                    <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+                      <IconCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                      <span>
+                        <strong>Verified complete</strong>
+                        {selectedDetail.completed_at ? ` on ${formatDate(selectedDetail.completed_at)}` : ""}.
+                        {(() => {
+                          const latestProof = [...selectedDetail.events].reverse().find((ev) => ev.evidence)?.evidence;
+                          return latestProof ? ` Proof logged: ${latestProof}` : "";
+                        })()}
+                      </span>
+                    </div>
+                  )}
                   <select
                     value={verifyOutcome}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setVerifyOutcome(
                         e.target.value as "verified_completed" | "partially_fulfilled" | "disputed" | "missed"
-                      )
-                    }
+                      );
+                      setVerifyInlineErr(null);
+                    }}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5 text-sm font-medium"
                   >
-                    <option value="verified_completed">Done & Verified (needs bill / photo ref)</option>
+                    <option value="verified_completed">Done & Verified (requires proof ref #)</option>
                     <option value="partially_fulfilled">Partially Delivered (shortage / issue)</option>
                     <option value="disputed">Disputed</option>
                     <option value="missed">Missed Deadline</option>
                   </select>
-                  <input
-                    type="text"
-                    value={verifyEvidence}
-                    onChange={(e) => setVerifyEvidence(e.target.value)}
-                    placeholder="Proof reference (e.g. Bill #402, GRN #88, UTR, photo)"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-                  />
+                  <div>
+                    <input
+                      type="text"
+                      value={verifyEvidence}
+                      onChange={(e) => {
+                        setVerifyEvidence(e.target.value);
+                        if (verifyInlineErr) setVerifyInlineErr(null);
+                      }}
+                      placeholder="Proof reference (e.g. Bill #402, GRN #88, UTR #)"
+                      className={`w-full rounded-xl border px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none ${
+                        verifyInlineErr ? "border-rose-400 bg-rose-50/40" : "border-slate-200"
+                      }`}
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Logs your proof reference number (no file upload needed).
+                    </p>
+                  </div>
                   <input
                     type="text"
                     value={verifyNotes}
                     onChange={(e) => setVerifyNotes(e.target.value)}
                     placeholder="Short note (optional)"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
                   />
+                  {verifyInlineErr && (
+                    <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {verifyInlineErr}
+                    </p>
+                  )}
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-xl bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:opacity-60"
                   >
-                    Save Verification
+                    {busy ? (
+                      <>
+                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                        Saving…
+                      </>
+                    ) : (
+                      "Save Verification"
+                    )}
                   </button>
                 </form>
               ) : (
@@ -1567,21 +1631,28 @@ export default function App() {
                     value={eventNotes}
                     onChange={(e) => setEventNotes(e.target.value)}
                     placeholder="What happened? (e.g. Truck left at 10 AM)"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
                   />
                   <input
                     type="text"
                     value={eventEvidence}
                     onChange={(e) => setEventEvidence(e.target.value)}
                     placeholder="Challan / receipt # (optional)"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
                   >
-                    Save Update
+                    {busy ? (
+                      <>
+                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                        Saving…
+                      </>
+                    ) : (
+                      "Save Update"
+                    )}
                   </button>
                 </form>
               )}
@@ -1647,6 +1718,53 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Floating Toast Notification — always visible regardless of scroll position */}
+      {(error || notice) && (
+        <div
+          className={`fixed left-4 right-4 z-50 md:bottom-6 md:left-auto md:right-6 md:w-full md:max-w-sm ${
+            view === "review" && candidates.length > 0 ? "bottom-36" : "bottom-20"
+          }`}
+        >
+          {error ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-white px-4 py-3 text-sm text-rose-800 shadow-lg ring-1 ring-rose-100"
+            >
+              <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <IconAlert className="h-3.5 w-3.5" />
+              </span>
+              <span className="flex-1 font-medium leading-snug">{error}</span>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                aria-label="Dismiss error"
+                className="shrink-0 rounded-lg p-0.5 text-rose-400 hover:bg-rose-50 hover:text-rose-700"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-slate-900 px-4 py-3 text-sm text-white shadow-lg"
+            >
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-teal-500 text-white">
+                <IconCheck className="h-3.5 w-3.5" />
+              </span>
+              <span className="flex-1 font-medium leading-snug">{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notification"
+                className="shrink-0 rounded-lg p-0.5 text-slate-400 hover:text-white"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       <nav

@@ -1145,7 +1145,7 @@ export default function App() {
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-slate-500">
-                              Due date{" "}
+                              Target date{" "}
                               {c.deadline_text && (
                                 <span className="font-normal text-slate-400">(“{c.deadline_text}”)</span>
                               )}
@@ -1164,6 +1164,16 @@ export default function App() {
                                   : "border-slate-200 bg-slate-50/50"
                               }`}
                             />
+                            {c.deadline_iso && c.deadline_text && (
+                              <p className="mt-1 text-[10px] font-medium text-teal-700">
+                                Target set from “{c.deadline_text}”
+                              </p>
+                            )}
+                            {!c.deadline_iso && (
+                              <p className="mt-1 text-[10px] font-medium text-amber-700">
+                                Unclear — pick a date or leave for Needs Details
+                              </p>
+                            )}
                             <div className="mt-1.5 flex flex-wrap gap-1">
                               {quickDateOptions().map((opt) => (
                                 <button
@@ -1494,7 +1504,7 @@ export default function App() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500">
-                      Due date {selectedDetail.deadline_text ? `("${selectedDetail.deadline_text}")` : ""}
+                      Target date {selectedDetail.deadline_text ? `("${selectedDetail.deadline_text}")` : ""}
                     </label>
                     <input
                       type="date"

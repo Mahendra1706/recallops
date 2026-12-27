@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.schemas import ExtractionResult
+from app.services.date_resolver import format_reference_for_llm
 
 SARVAM_BASE_URL = "https://api.sarvam.ai"
 EXTRACTION_MODEL = "sarvam-105b"
@@ -126,11 +127,7 @@ def extract_commitments(
         if sender_clean
         else "Sender of this message: NOT PROVIDED"
     )
-    ref_line = (
-        f"Reference date: {reference_date} (timezone: {timezone})"
-        if reference_date
-        else f"Reference date: NOT PROVIDED (timezone: {timezone}) — keep relative deadlines like 'Monday morning' or 'tomorrow' as deadline_iso: null."
-    )
+    ref_line = format_reference_for_llm(reference_date, timezone)
     user_message = f"{sender_line}\n{ref_line}\n\nConversation transcript:\n\"\"\"\n{transcript.strip()}\n\"\"\""
 
     payload = {

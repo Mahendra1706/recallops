@@ -23,6 +23,7 @@ from app.schemas import (
     VerifyRequest,
 )
 from app.seed import DEMO_ORG_ID, SAMPLE_CONVERSATIONS, clear_demo_data, seed_demo_data
+from app.services.date_resolver import is_unresolvable_phrase, resolve_target_date
 from app.services.intelligence import (
     build_warnings,
     compute_effective_status,
@@ -156,6 +157,44 @@ def remove_demo_data(db: Session = Depends(get_db)) -> dict[str, int]:
     return clear_demo_data(db)
 
 
+def _finalize_extraction_dates(
+    extraction,
+    reference_date: str | None,
+    timezone: str,
+) -> None:
+    """Resolve clear relative English/Hinglish phrases deterministically; guard vague ones."""
+    for item in extraction.commitments:
+        # 1. Drop malformed non-ISO values from LLM
+        if item.deadline_iso and parse_iso_deadline(item.deadline_iso) is None:
+            item.deadline_iso = None
+
+        # 2. Never allow LLM to guess a date for vague or event-conditional phrases
+        if is_unresolvable_phrase(item.deadline_text):
+            item.deadline_iso = None
+            if "confirmed calendar deadline" not in item.missing_information:
+                item.missing_information.append("confirmed calendar deadline")
+            continue
+
+        # 3. Run deterministic resolver when reference_date is provided
+        resolved = resolve_target_date(item.deadline_text, reference_date, timezone)
+        if resolved is not None:
+            item.deadline_iso = resolved
+            # Remove stale "exact date" uncertainty entries since target date is now resolved
+            item.missing_information = [
+                m for m in item.missing_information
+                if not any(k in m.lower() for k in ("date", "deadline", "reference date", "calendar"))
+            ]
+        elif item.deadline_iso is None and "confirmed calendar deadline" not in item.missing_information:
+            item.missing_information.append("confirmed calendar deadline")
+
+    # Drop generic date clarification questions for phrases we already resolved
+    if reference_date and all(c.deadline_iso for c in extraction.commitments):
+        extraction.clarification_questions = [
+            q for q in extraction.clarification_questions
+            if not any(k in q.lower() for k in ("calendar date", "exact date", "reference date", "which monday", "date for tomorrow", "date for kal"))
+        ]
+
+
 @app.post("/api/conversations", response_model=ConversationExtractionResponse)
 def extract_from_conversation(payload: ConversationTextRequest) -> ConversationExtractionResponse:
     """Submit a conversation transcript and extract candidate commitments via Sarvam 105B."""
@@ -169,12 +208,7 @@ def extract_from_conversation(payload: ConversationTextRequest) -> ConversationE
     except SarvamServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
-    # Ensure ambiguous non-ISO deadline strings never sneak through as deadline_iso
-    for item in extraction.commitments:
-        if item.deadline_iso and parse_iso_deadline(item.deadline_iso) is None:
-            item.deadline_iso = None
-            if "confirmed calendar deadline" not in item.missing_information:
-                item.missing_information.append("confirmed calendar deadline")
+    _finalize_extraction_dates(extraction, payload.reference_date, payload.timezone)
 
     warning = None
     if not extraction.commitments:
@@ -221,11 +255,7 @@ async def extract_from_audio(
     except SarvamServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
-    for item in extraction.commitments:
-        if item.deadline_iso and parse_iso_deadline(item.deadline_iso) is None:
-            item.deadline_iso = None
-            if "confirmed calendar deadline" not in item.missing_information:
-                item.missing_information.append("confirmed calendar deadline")
+    _finalize_extraction_dates(extraction, reference_date, timezone)
 
     warning = None
     if not extraction.commitments:

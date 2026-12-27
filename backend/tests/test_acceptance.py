@@ -287,3 +287,40 @@ def test_undated_promise_surfaces_in_needs_details_and_chase_draft(client):
     assert updated["missing_fields"] == []
 
 
+def test_backfill_resolves_clear_hinglish_but_skips_conditional(client):
+    from app.main import backfill_resolvable_deadlines
+
+    _, session_cls = client
+    created = datetime(2026, 12, 27, 6, 29, tzinfo=timezone.utc)
+    with session_cls() as db:
+        clear_row = Commitment(
+            description="Deliver 300 steel flanges",
+            responsible_party="Sharma Traders",
+            deadline=None,
+            deadline_text="kal shaam tak",
+            status="promised",
+            created_at=created,
+            updated_at=created,
+        )
+        cond_row = Commitment(
+            description="Make NEFT payment",
+            responsible_party=None,
+            deadline=None,
+            deadline_text="invoice milne ke 3 din baad",
+            status="promised",
+            created_at=created,
+            updated_at=created,
+        )
+        db.add_all([clear_row, cond_row])
+        db.commit()
+
+        count = backfill_resolvable_deadlines(db)
+        assert count == 1
+        db.refresh(clear_row)
+        db.refresh(cond_row)
+        assert clear_row.deadline is not None
+        assert clear_row.deadline.date().isoformat() == "2026-12-28"
+        assert cond_row.deadline is None
+
+
+

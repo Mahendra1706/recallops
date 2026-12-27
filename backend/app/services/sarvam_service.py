@@ -115,16 +115,23 @@ def extract_commitments(
     transcript: str,
     reference_date: str | None = None,
     timezone: str = "Asia/Kolkata",
+    sender_name: str | None = None,
 ) -> tuple[ExtractionResult, str | None]:
     """Call Sarvam 105B (/v2/chat/completions) to extract structured commitments."""
     api_key = _require_api_key()
 
+    sender_clean = sender_name.strip() if sender_name else ""
+    sender_line = (
+        f"Sender of this message: {sender_clean} (assign this as responsible_party for promises made by 'I'/'we', NOT for obligations asked of the recipient 'you'/'aap')."
+        if sender_clean
+        else "Sender of this message: NOT PROVIDED"
+    )
     ref_line = (
         f"Reference date: {reference_date} (timezone: {timezone})"
         if reference_date
         else f"Reference date: NOT PROVIDED (timezone: {timezone}) — keep relative deadlines like 'Monday morning' or 'tomorrow' as deadline_iso: null."
     )
-    user_message = f"{ref_line}\n\nConversation transcript:\n\"\"\"\n{transcript.strip()}\n\"\"\""
+    user_message = f"{sender_line}\n{ref_line}\n\nConversation transcript:\n\"\"\"\n{transcript.strip()}\n\"\"\""
 
     payload = {
         "model": EXTRACTION_MODEL,

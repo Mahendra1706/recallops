@@ -76,6 +76,7 @@ class ExtractionResult(BaseModel):
 class ConversationTextRequest(BaseModel):
     transcript: str = Field(..., min_length=1, max_length=20000)
     source_type: SourceType = "text"
+    sender_name: str | None = Field(default=None, max_length=255)
     reference_date: str | None = None
     timezone: str = "Asia/Kolkata"
 

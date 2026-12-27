@@ -157,6 +157,7 @@ def extract_from_conversation(payload: ConversationTextRequest) -> ConversationE
             transcript=payload.transcript,
             reference_date=payload.reference_date,
             timezone=payload.timezone,
+            sender_name=payload.sender_name,
         )
     except SarvamServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -187,6 +188,7 @@ async def extract_from_audio(
     file: UploadFile = File(...),
     language_code: str = Form("auto"),
     mode: str = Form("codemix"),
+    sender_name: str | None = Form(None),
     reference_date: str | None = Form(None),
     timezone: str = Form("Asia/Kolkata"),
 ) -> ConversationExtractionResponse:
@@ -207,6 +209,7 @@ async def extract_from_audio(
             transcript=transcript,
             reference_date=reference_date,
             timezone=timezone,
+            sender_name=sender_name,
         )
     except SarvamServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

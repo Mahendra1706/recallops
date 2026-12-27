@@ -227,3 +227,22 @@ def test_repeated_risk_warning_requires_recorded_history(client):
     rows = tc.get("/api/commitments?responsible_party=LateCo").json()
     assert len(rows) == 2
     assert any(w["code"] == "repeated_risk" for w in rows[0]["warnings"])
+
+
+def test_sender_name_forwarded_to_extractor(client, monkeypatch):
+    tc, _ = client
+    captured = {}
+
+    def fake_extract(transcript, reference_date=None, timezone="Asia/Kolkata", sender_name=None):
+        captured["sender_name"] = sender_name
+        from app.schemas import ExtractionResult
+        return ExtractionResult(commitments=[], clarification_questions=[], source_summary="ok"), "req-1"
+
+    monkeypatch.setattr("app.main.extract_commitments", fake_extract)
+    res = tc.post(
+        "/api/conversations",
+        json={"transcript": "We will send 500 units tomorrow.", "sender_name": "Sharma Traders"},
+    )
+    assert res.status_code == 200
+    assert captured["sender_name"] == "Sharma Traders"
+
